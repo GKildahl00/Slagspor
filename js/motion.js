@@ -13,6 +13,13 @@ const Motion=(()=>{
     return {a:m.a*n.a+m.c*n.b,b:m.b*n.a+m.d*n.b,c:m.a*n.c+m.c*n.d,d:m.b*n.c+m.d*n.d,
       e:m.a*n.e+m.c*n.f+m.e,f:m.b*n.e+m.d*n.f+m.f};
   }
+  // Map a location in one video frame directly into another.
+  function between(from=identity,to=identity){
+    if(from===to)return identity;
+    const det=from.a*from.d-from.b*from.c;
+    return compose(to,{a:from.d/det,b:-from.b/det,c:-from.c/det,d:from.a/det,
+      e:(from.c*from.f-from.d*from.e)/det,f:(from.b*from.e-from.a*from.f)/det});
+  }
 
   function pyramid(gray,w,h){
     const levels=[{gray,w,h}];
@@ -159,13 +166,19 @@ const Motion=(()=>{
     const ctx=canvas.getContext('2d',{willReadFrequently:true});
     const samples=[];
     let register=null,origin=identity,hint=identity,previous=null;
-    function sample(t,source=video){
+    function reset(){
+      samples.length=0;register=previous=null;origin=hint=identity;
+    }
+    function sample(t,source=video,record=true){
       const last=samples.at(-1);
-      if(last&&t<=last.t+.0001)return last.pose;
+      if(record&&last&&t<=last.t+.0001)return last.pose;
       ctx.drawImage(source,0,0,w,h);
       const rgba=ctx.getImageData(0,0,w,h).data,gray=new Uint8Array(w*h);
       for(let i=0,j=0;i<gray.length;i++,j+=4)gray[i]=(rgba[j]+2*rgba[j+1]+rgba[j+2])>>2;
       let local=register?register(gray,hint):identity;
+      // Check the tee before and after a sound without altering playback
+      // samples or the reference frame for the actual launch.
+      if(!record)return local?compose(local,origin):identity;
       if(!register)register=reference(gray,w,h);
       // When the original patches leave the frame, try the most recent
       // reliable image. Never accumulate offsets from failed matches.
@@ -199,7 +212,7 @@ const Motion=(()=>{
       }
       return smooth(samples);
     }
-    return {sample,complete};
+    return {sample,complete,reset};
   }
   // Suppress isolated mismatches and subpixel noise without adding lag.
   function smooth(samples){
@@ -216,6 +229,6 @@ const Motion=(()=>{
       return {t,pose:out};
     });
   }
-  return {create,reference,estimate,identity,project,restore,at};
+  return {create,reference,estimate,identity,project,restore,at,between};
 })();
 if(typeof module!=='undefined')module.exports=Motion;

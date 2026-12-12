@@ -10,7 +10,7 @@ body,h1,h2,p{margin:0}
 body{min-height:100vh;min-height:100dvh}
 main{width:min(100%,620px);margin:auto;padding:calc(10px + env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left))}
 header,button,a,.row,.brand,.transport,#timeline,.privacy,.switch,#colors,label{display:flex;align-items:center}
-header{justify-content:space-between;margin-bottom:12px;min-height:44px}
+header{justify-content:space-between;margin-bottom:12px;min-height:44px;background:var(--bg)}
 .brand{gap:10px;font-size:23px;font-weight:750;letter-spacing:-1.1px}
 .brand img,#busy img{border-radius:24%}
 button,a{color:inherit;cursor:pointer;background:transparent;border:0;text-decoration:none;padding:0;
@@ -113,7 +113,7 @@ progress::-webkit-progress-value{background:var(--lime);border-radius:10px}
 #busy.exporting{margin:18px auto 0}
 #busy.exporting .progressLogo{display:none}
 dialog{position:fixed;max-width:min(400px,92vw);width:100%;padding:24px 21px 12px;border:1px solid var(--edge);border-radius:24px;color:var(--fg);background:#103328}
-dialog::backdrop{background:#000a;backdrop-filter:blur(4px)}
+dialog::backdrop{background:#000a;backdrop-filter:blur(1px)}
 dialog p{margin:14px auto 20px;white-space:pre-line}
 dialog a{margin-top:10px}
 @media(min-width:850px) and (min-height:530px){
@@ -142,6 +142,12 @@ dialog a{margin-top:10px}
   .art{width:min(100%,34svh)}
   #manual p,#status{margin:4px auto 8px}
   .privacy{margin-top:2px}
+}
+/* Leave a solid strip below the phone status bar, clear of the controls. */
+@media(orientation:portrait) and (pointer:coarse){
+  main{padding-top:calc(18px + env(safe-area-inset-top,0px))}
+  body::before{content:"";position:fixed;inset:0 0 auto;height:calc(6px + env(safe-area-inset-top,0px));
+    background:var(--bg);pointer-events:none;z-index:1}
 }
 @media(orientation:landscape) and (max-height:540px){
   main{width:100%;padding-top:calc(2px + env(safe-area-inset-top));padding-bottom:calc(4px + env(safe-area-inset-bottom))}

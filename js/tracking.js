@@ -1,6 +1,7 @@
-// Conservative detector for a light ball, a fixed camera and one shot.
+// Visual fallback for clips without a conclusive sound at impact.
 // Only keep coordinates and two small images. No upload or model download.
 const Tracking=(()=>{
+  const motion=typeof module==='undefined'?Motion:require('./motion.js');
   function seek(video,time,signal){
     if(signal?.aborted) return Promise.reject(signal.reason);
     if(Math.abs(video.currentTime-time)<.0001 && !video.seeking && video.readyState>=2) return Promise.resolve();
@@ -118,40 +119,73 @@ const Tracking=(()=>{
     return {start:path[0],observed:path.slice(1),landed,score:rise+path.length*.005};
   }
 
+  // A ball must sit on the same spot for several frames and stay gone
+  // after launch. Brief occlusion by a practice swing is not a departure.
+  function leavesTee(frames,i,ball){
+    const t=frames[i-1].t;
+    const present=f=>f.balls.some(p=>dist(p,ball)<.008&&p.d>=ball.d*.55&&p.d<=ball.d*1.8);
+    let seen=0,span=0;
+    for(let j=i-1;j>=0&&t-frames[j].t<=.26;j--){
+      if(present(frames[j])){seen++;span=t-frames[j].t}
+    }
+    if(seen<4||span<.12||!present(frames[i-2]))return false;
+    let absent=0;
+    for(let j=i;j<frames.length&&frames[j].t-t<=.32;j++){
+      if(present(frames[j]))return false;
+      absent=frames[j].t-t;
+    }
+    return absent>=.15;
+  }
+
   function detect(frames,manual){
     let winner=null;
     if(manual){
       const near=frames[0].balls.filter(b=>dist(b,manual)<.045).sort((a,b)=>dist(a,manual)-dist(b,manual))[0];
       return follow(frames,{...manual,d:near?.d||7},1);
     }
-    for(let i=2;i<frames.length;i++){
-      const before=frames[i-1],after=frames[i];
+    const stable=frames.map(f=>({t:f.t,balls:f.balls.map(b=>motion.restore(b,f.pose))}));
+    for(let i=4;i<stable.length;i++){
+      const before=stable[i-1],after=stable[i];
       for(const b of before.balls){
-        if(b.y<.53 || b.d<3 || b.x<.04 || b.x>.96)continue;
-        if(!frames[i-2].balls.some(p=>dist(p,b)<.006))continue;
-        if(after.balls.some(p=>dist(p,b)<.005))continue;
-        const result=follow(frames,{...b,t:before.t},i);
-        if(result && (!winner || result.score>winner.score))winner=result;
+        const screen=motion.project(b,frames[i-1].pose);
+        if(screen.y<.53||b.d<3||screen.x<.04||screen.x>.96)continue;
+        if(after.balls.some(p=>dist(p,b)<.008)||!leavesTee(stable,i,b))continue;
+        const result=follow(stable,{...b,t:before.t},i);
+        if(!result||result.observed[0].t-before.t>.12)continue;
+        const rising=result.observed.filter(p=>p.t-before.t<=.23&&p.y<b.y-.012);
+        if(rising.length<3||b.y-rising.at(-1).y<.045)continue;
+        // A chain of unrelated highlights can look like a flight. Require
+        // several genuinely new positions against the aligned background.
+        const fresh=rising.filter(p=>p.change>=12&&!stable.slice(Math.max(0,i-5),i)
+          .some(f=>f.balls.some(q=>dist(p,q)<.006)));
+        if(fresh.length<3)continue;
+        if(!winner||result.score>winner.score)winner=result;
       }
+    }
+    if(winner){
+      const poses=new Map(frames.map(f=>[f.t,f.pose]));
+      winner.start=motion.project(winner.start,poses.get(winner.start.t));
+      winner.observed=winner.observed.map(p=>motion.project(p,poses.get(p.t)));
     }
     return winner;
   }
 
-  async function analyse(video,manual,signal,progress,times,camera){
+  async function analyse(video,manual,signal,progress,times,camera,observe){
     const canvas=document.createElement('canvas'),scale=Math.min(1,768/Math.max(video.videoWidth,video.videoHeight));
     const w=canvas.width=Math.round(video.videoWidth*scale),h=canvas.height=Math.round(video.videoHeight*scale);
     const ctx=canvas.getContext('2d',{willReadFrequently:true});
     const from=manual?.t||0,until=Math.min(video.duration-.001,from+(manual?7:13));
-    const frames=[],began=performance.now(),fps=30;
+    const frames=[],began=performance.now(),fps=manual||video.duration<=7?30:20;
     let previous=null;
     for(let j=0;from+j/fps<=until;j++){
       const t=await frameTime(video,from+j/fps,signal,times);
       if(signal.aborted)throw signal.reason;
       if(frames.length&&t<=frames.at(-1).t+.0001)continue;
       ctx.drawImage(video,0,0,w,h);
-      if(j%3===0)camera?.sample(t,canvas);
+      const pose=(!manual||j%3===0)?camera?.sample(t,canvas):undefined;
       const data=ctx.getImageData(0,0,w,h).data;
-      frames.push({t,balls:spots(data,w,h,previous)});
+      if(observe&&j%(fps/10)===0)observe(t,data,w,h,pose);
+      frames.push({t,pose,balls:spots(data,w,h,previous)});
       previous=data;
       progress(Math.max((t-from)/(until-from),(performance.now()-began)/14000));
       if(performance.now()-began>14000)break;

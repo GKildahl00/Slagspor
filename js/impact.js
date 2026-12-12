@@ -1,27 +1,46 @@
-// Find an isolated, high-frequency strike, then verify it against the video.
+// Find possible strikes, then verify each against the video.
 // Audio alone is never taken as evidence of a particular ball location.
 const Impact=(()=>{
   const {clamp}=typeof module==='undefined'?Trace:require('./trace.js');
   const check=signal=>{if(signal.aborted)throw signal.reason};
-  async function transient(file,duration,signal){
-    if(!file||file.size>96e6||duration>60||!window.OfflineAudioContext)return null;
+  const motion=typeof module==='undefined'?Motion:require('./motion.js');
+  // Rank short onsets above continuous noise. A louder tap or practice
+  // swing must not rule out a quieter real strike elsewhere in the clip.
+  function strikeTimes(scores,duration){
+    const peaks=[];
+    for(let i=25;i<scores.length&&i/100<duration-.28;i++){
+      const e=scores[i];
+      if(e<.001||e<scores[i-1]||e<=scores[i+1])continue;
+      let noise=0;
+      for(let j=i-22;j<i-2;j++)noise+=scores[j];
+      const ratio=e/(noise/20+.0001);
+      if(ratio<4)continue;
+      peaks.push({t:i/100,score:e*Math.min(4,Math.log2(ratio)/2)});
+    }
+    const times=[];
+    for(const peak of peaks.sort((a,b)=>b.score-a.score)){
+      if(times.every(t=>Math.abs(t-peak.t)>.35))times.push(peak.t);
+      if(times.length===4)break;
+    }
+    return times;
+  }
+  async function strikes(file,duration,signal){
+    if(!file||file.size>96e6||duration>60||!window.OfflineAudioContext)return [];
     try{
       const sampleRate=24000,ctx=new OfflineAudioContext(1,1,sampleRate);
       const data=await file.arrayBuffer();check(signal);
       const audio=await ctx.decodeAudioData(data);
       check(signal);
       const samples=audio.getChannelData(0),scores=[];
-      let prev=0,max=0,peak=0;
+      if(Math.abs(audio.duration-duration)>.5)return [];
+      let prev=0;
       for(let j=0;j+240<samples.length;j+=240){
         let energy=0;
         for(let i=j;i<j+240;i++){energy+=(samples[i]-prev)**2;prev=samples[i]}
         scores.push(energy);
-        if(energy>max){peak=j/24000;max=energy}
       }
-      if(max<.001||peak<.25||peak>duration-.28||Math.abs(audio.duration-duration)>.5)return null;
-      if(scores.some((e,i)=>Math.abs(i/100-peak)>.35&&e>max*.18))return null;
-      return peak;
-    }catch{check(signal);return null}
+      return strikeTimes(scores,duration);
+    }catch{check(signal);return []}
   }
 
   function reader(video,signal,times,camera){
@@ -33,17 +52,24 @@ const Impact=(()=>{
       const t=await Tracking.frameTime(video,target,signal,times);
       check(signal);
       ctx.drawImage(video,0,0,w,h);
-      if(measure)camera?.sample(t,c);
+      const pose=camera?.sample(t,c,measure)??motion.identity;
       const {x,y,width,height}=area||{x:0,y:0,width:w,height:h};
       const img=ctx.getImageData(x,y,width,height).data,g=new Uint8Array(width*height);
       // Blue and green channels highlight even a shaded ball against grass.
       for(let i=0,k=0;i<g.length;i++,k+=4)g[i]=(img[k]+img[k+1]*2+img[k+2]*3)/6;
-      return {t,g};
+      return {t,g,pose};
     }
     return {w,h,frame};
   }
 
-  function origins(a,b,after,w,h){
+  // Compare the same patch of turf in each frame, even when the phone
+  // has moved. Exclude patches cut off by a border.
+  function indexAt(x,y,w,h,pose,margin){
+    const u=Math.round(pose.a*x+pose.c*y*w/h+pose.e*w);
+    const v=Math.round(pose.b*x*h/w+pose.d*y+pose.f*h);
+    return u<margin||v<margin||u>=w-margin||v>=h-margin?-1:v*w+u;
+  }
+  function origins(a,b,after,w,h,pre=motion.identity,post=motion.identity){
     const max=Math.max(w,h),r=Math.max(2,Math.round(max*.003)),ring=r*3;
     const proposals=[];
     function mean(img,i){return (img[i]*2+img[i-r]+img[i+r]+img[i-w*r]+img[i+w*r])/6}
@@ -53,21 +79,25 @@ const Impact=(()=>{
         sum+=Math.max(-20,Math.min(135,mean(img,i)-img[i+d]));
       return sum/8;
     }
-    for(let y=Math.ceil(.52*h);y<.93*h;y+=2)for(let x=Math.ceil(.10*w);x<.90*w;x+=2){
+    const margin=6*r;
+    for(let y=Math.max(margin,Math.ceil(.52*h));y<Math.min(.93*h,h-margin);y+=2)
+    for(let x=Math.max(margin,Math.ceil(.10*w));x<Math.min(.90*w,w-margin);x+=2){
       const i=y*w+x;
-      if(b[i]<62||b[i]-after[i]<20||b[i]-b[i-ring]<8||b[i]-b[i+ring]<8)continue;
+      if(b[i]<62||b[i]-b[i-ring]<8||b[i]-b[i+ring]<8)continue;
+      const ia=indexAt(x,y,w,h,pre,margin),ic=indexAt(x,y,w,h,post,margin);
+      if(ia<0||ic<0||b[i]-after[ic]<20)continue;
       const cb=contrast(b,i);
       if(cb<22)continue;
       let ca=0;
-      for(let dx=-r;dx<=r;dx+=r)for(let dy=-r;dy<=r;dy+=r)ca=Math.max(ca,contrast(a,i+dy*w+dx));
-      const fade=mean(b,i)-mean(after,i);
+      for(let dx=-r;dx<=r;dx+=r)for(let dy=-r;dy<=r;dy+=r)ca=Math.max(ca,contrast(a,ia+dy*w+dx));
+      const fade=mean(b,i)-mean(after,ic);
       if(ca<20||fade<15)continue;
       // Motion must be local. A golfer crossing a bright background changes
       // most of this outer ring, unlike a ball leaving the ground.
       const gap=r*5;
       let background=0,lo=255,hi=0;
       for(const d of [gap,-gap,w*gap,-w*gap,w*gap+gap,w*gap-gap,-w*gap+gap,-w*gap-gap]){
-        background+=Math.abs(mean(b,i+d)-mean(after,i+d))*.125;
+        background+=Math.abs(mean(b,i+d)-mean(after,ic+d))*.125;
         const val=mean(b,i+d);lo=Math.min(lo,val);hi=Math.max(hi,val);
       }
       const score=Math.min(cb,ca)*.7+Math.min(115,fade)*.45-.18*Math.abs(cb-ca)-Math.abs(.52-x/w)*25-background*1.35-.42*(hi-lo);
@@ -84,6 +114,22 @@ const Impact=(()=>{
     return best;
   }
 
+  // The club may briefly cover a stationary ball. Check again after it
+  // has passed. Allow a small registration error around the original spot.
+  function departed(origin,b,later,w,h,pose=motion.identity){
+    const r=Math.max(2,Math.round(Math.max(w,h)*.003));
+    const x=Math.floor(origin.x*w),y=Math.floor(origin.y*h),i=y*w+x;
+    const k=indexAt(x,y,w,h,pose,3*r);
+    if(k<0)return false;
+    const mean=(g,j)=>(2*g[j]+g[j-r]+g[j+r]+g[j-r*w]+g[j+r*w])/6;
+    const before=mean(b,i);
+    let remaining=0;
+    for(let dx=-r;dx<=r;dx+=r)for(let dy=-r;dy<=r;dy+=r){
+      remaining=Math.max(remaining,mean(later,k+dy*w+dx));
+    }
+    return before-remaining>=12;
+  }
+
   // A peak pixel is often on the edge of a blurred ball. Locate its centre
   // using the contrast of the surrounding pixels, with pixel-centre coordinates.
   function centre(img,w,i,r,sign,contrast){
@@ -98,7 +144,8 @@ const Impact=(()=>{
 
   // Compare both light and dark dots. A ball in silhouette against the sky
   // often changes polarity a few frames after leaving the ground.
-  function moving(img,old,w,h,origin){
+  function moving(img,old,w,h,origin,pose){
+    const inverse=motion.between(pose,motion.identity);
     const points=[],small=Math.max(2,Math.round(Math.max(w,h)*.0035));
     const minY=Math.max(2*small,Math.floor((origin.y-.76)*h));
     for(let y=minY;y<(origin.y-.02)*h;y++){
@@ -106,7 +153,9 @@ const Impact=(()=>{
       const r=dy<.20?2*small:small;
       const xmin=Math.max(r*2,Math.floor((origin.x-dx)*w)),xmax=Math.min(w-2*r,(origin.x+dx)*w);
       for(let x=xmin;x<xmax;x++){
-        const i=y*w+x,value=img[i],diff=value-old[i],sign=Math.sign(diff);
+        const i=y*w+x,j=indexAt(x,y,w,h,inverse,0);
+        if(j<0)continue;
+        const value=img[i],diff=value-old[j],sign=Math.sign(diff);
         if(Math.abs(diff)<23 || sign*(value-img[i-1])<0 || sign*(value-img[i+1])<0)continue;
         let min=255,max=0,sum=0;
         for(const d of [r,-r,r*w,-r*w,r*w+r,r*w-r,-r*w+r,-r*w-r]){
@@ -130,13 +179,13 @@ const Impact=(()=>{
     }
     return best.map(p=>{
       const c=centre(img,w,p.y*w+p.x,p.r,p.sign,p.contrast);
-      return {x:c.x/w,y:c.y/h,q:p.q};
+      return motion.restore({x:c.x/w,y:c.y/h,q:p.q},pose);
     });
   }
 
   // Early perspective model: rise = height * dt / (dt + k). Try launch
   // directions supported by independent frames, never join arbitrary dots.
-  function fit(origin,at,samples,manual){
+  function fit(origin,at,samples,manual,visual=false){
     // Discard texture on trees or clothing that remains in approximately
     // the same place far apart in time, even with a small camera movement.
     const frames=samples.map(f=>({t:f.t,points:f.points.filter(p=>{
@@ -185,7 +234,7 @@ const Impact=(()=>{
         }
       }
       if(options.length<4||maximum<=(best?.score??0))continue;
-      const steps=manual?0:8;
+      const steps=manual?0:visual?14:8;
       for(let offset=-steps;offset<=steps;offset++){
         const contact=Math.max(0,at+offset*.004);
         for(let k=.036;k<=.24;k+=.009){
@@ -331,15 +380,32 @@ const Impact=(()=>{
     if(observed.length===count+1)observed.pop();
   }
 
-  async function scan(video,file,signal,progress,manual,details={},camera){
-    const at=manual?.t??await transient(file,video.duration,signal);
-    if(at===null)return null;
-    const source=reader(video,signal,details.times,camera),{w,h,frame}=source;
+  function continuousLaunch(result,samples){
+    // Test the density of real observations at the video's own timestamps.
+    // A plausible arc through a handful of unrelated highlights is not enough.
+    const {start,observed}=result;
+    const early=p=>p.t>start.t&&p.t-start.t<=.30;
+    const hits=observed.filter(early),available=samples.filter(early).length;
+    return hits.length>=Math.max(4,.55*available)&&hits[1].t-start.t<=.14&&
+      start.y-hits.at(-1).y>=.14;
+  }
+
+  async function checkLaunch(source,at,video,signal,progress,manual,details,visual){
+    const {w,h,frame}=source;
     progress(.08);
-    const {g:a}=await frame(at-.19,null,false),{g:b}=await frame(at-.076),{g:after}=await frame(at+.103,null,false);
-    const list=manual?[manual]:origins(a,b,after,w,h);
-    if(!list.length)return {at};
-    const origin=list[0],slice=[];
+    const {g:b}=await frame(at-.10);
+    let origin=manual;
+    if(!manual){
+      const a=await frame(at-.24,null,false),after=await frame(at+.103,null,false);
+      const list=origins(a.g,b,after.g,w,h,a.pose,after.pose);
+      if(!list.length)return null;
+      const later=await frame(at+.25,null,false);
+      origin=list.find(p=>departed(p,b,later.g,w,h,later.pose));
+      if(!origin)return null;
+      await frame(at-.025);
+    }
+    const slice=[];
+    let returns=0;
     const offsets=Array.from({length:12},(_,i)=>.024+i/30);
     // Later samples help separate the ball from divots close to the launch.
     offsets.push(.457,.524,.591);
@@ -349,16 +415,67 @@ const Impact=(()=>{
     offsets.sort((a,b)=>a-b);
     for(const offset of offsets){
       if(at+offset>=video.duration)break;
-      const {t,g}=await frame(at+offset);
+      const {t,g,pose}=await frame(at+offset);
       if(slice.length&&t<=slice.at(-1).t+.0001)continue;
-      slice.push({t,points:moving(g,b,w,h,origin)});
+      if(!manual&&offset>.4&&!departed(origin,b,g,w,h,pose)&&++returns>=2)return null;
+      const tee=motion.project(origin,pose);
+      slice.push({t,pose,points:moving(g,b,w,h,tee,pose)});
       progress(.25+.4*slice.length/offsets.length);
     }
-    const result=fit(origin,at,slice,manual);
-    if(result)await follow(result,source,b,video.duration,signal,progress);
-    progress(1);
+    const result=fit(origin,at,slice,manual,visual);
+    if(!result||(!manual&&!continuousLaunch(result,slice)))return null;
+    // Fit on the stationary course. The rest of the tracker expects the
+    // measured coordinates in the actual frame, including camera motion.
+    const poses=new Map(slice.map(f=>[f.t,f.pose]));
+    result.observed=result.observed.map(p=>motion.project(p,poses.get(p.t)));
+    await follow(result,source,b,video.duration,signal,progress);
     return {at,origin,result};
   }
-  return {scan,transient,fit};
+
+  // Reuse every third frame of the silent tracker. If the ball turns dark
+  // in flight, its disappearance from the tee still gives us a time window
+  // to check at full resolution. Keep only four grayscale frames in memory.
+  function visualWindows(){
+    const frames=[],candidates=[];
+    function observe(t,data,w,h,pose){
+      const g=new Uint8Array(w*h);
+      for(let j=0,k=0;j<g.length;j++,k+=4)g[j]=(data[k]+2*data[k+1]+3*data[k+2])/6;
+      frames.push({t,g,pose});
+      if(frames.length>4)frames.shift();
+      if(frames.length<4)return;
+      const [a,b,c,d]=frames;
+      if(c.t-b.t>.15||b.t-a.t<.06||d.t-b.t<.14)return;
+      const relative=f=>motion.between(b.pose,f.pose);
+      const list=origins(a.g,b.g,c.g,w,h,relative(a),relative(c));
+      const p=list.find(p=>departed(p,b.g,d.g,w,h,relative(d)));
+      if(p)candidates.push({score:p.score,t:(b.t+c.t)/2});
+    }
+    function times(){
+      frames.length=0;
+      const selected=[];
+      for(const p of candidates.sort((a,b)=>b.score-a.score)){
+        if(selected.every(t=>Math.abs(p.t-t)>.25))selected.push(p.t);
+        if(selected.length===3)break;
+      }
+      return selected;
+    }
+    return {observe,times};
+  }
+
+  async function scan(video,file,signal,progress,manual,details={},camera,windows){
+    const cues=windows??(manual?[manual.t]:await strikes(file,video.duration,signal));
+    if(!cues.length)return null;
+    const source=reader(video,signal,details.times,camera);
+    for(let i=0;i<cues.length;i++){
+      check(signal);
+      if(!manual)camera?.reset();
+      const report=f=>progress((i+f)/cues.length);
+      const found=await checkLaunch(source,cues[i],video,signal,report,manual,details,!!windows);
+      if(found){progress(1);return found}
+    }
+    if(!manual)camera?.reset();
+    return {at:cues[0]};
+  }
+  return {scan,strikeTimes,fit,visualWindows,origins,departed,continuousLaunch};
 })();
 if(typeof module!=='undefined')module.exports=Impact;

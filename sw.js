@@ -1,5 +1,5 @@
 // Only cache the application. No imported clips or rendered videos are stored.
-const version='slagspor-v1-1-5';
+const version='slagspor-v1-1-6';
 const assets=['./','./index.html','./manifest.webmanifest','./icons/slagspor.svg',
   './icons/icon-192.png','./icons/icon-512.png','./icons/apple-touch-icon.png',
   './images/links.svg','./images/eksempel.js','./css/style.css','./js/app.js',

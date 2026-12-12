@@ -47,7 +47,7 @@
     visible('details',true);
   };
   $('help').onclick=()=>dialog('How to use Slagspor',
-    'Choose a clip of one shot with the sound of impact. Slagspor tracks the ball automatically and compensates for small camera movements.\n\n'+
+    'Choose a clip with one shot. Keep the ball visible before impact. Clear impact sound helps Slagspor find the shot.\n\n'+
     'If the trace is wrong, choose Edit → Path → Retrace. If no trace appears, open Edit. Pause at impact, use the arrows to find the frame and tap the ball. Hold and drag to see a close-up.\n\n'+
     'In Edit, use Style to change the colour, width and opacity. Moving a point replaces the tracked shape with a smooth arc through Start, Apex and Landing. The estimated landing is a visual guide.\n\n'+
     'Save video creates a new copy. Keep the app open during export. Your original stays unchanged.');
@@ -298,22 +298,31 @@
     try{
       if(origin)camera.sample(origin.t);
       const onScan=f=>{
-        progress(.04+(origin ? .35 : .65)*f);
+        progress(.04+.35*f);
         if(f>.08){
-          $('busyTitle').textContent='Tracing your shot…';
-          $('busyHint').textContent='Following the ball across the video.';
+          $('busyTitle').textContent='Checking the shot…';
+          $('busyHint').textContent='Checking that the ball leaves its starting point.';
         }
       };
       const impact=await Impact.scan(video,clip,task.signal,onScan,origin,details,camera);
       if(task.signal.aborted)return;
       if(impact)cue=Math.max(0,impact.at-.04);
       match=impact?.result;
-      if(!impact||(!match&&origin)){
-        const report=origin?f=>progress(.39+.30*f):onScan;
-        match=await Tracking.analyse(video,origin,task.signal,report,details.times,camera);
+      if(!match){
+        $('busyTitle').textContent='Looking for ball flight…';
+        $('busyHint').textContent='Checking movement against the background.';
+        const windows=origin?null:Impact.visualWindows();
+        const report=f=>progress(.39+(origin ? .30 : .21)*f);
+        match=await Tracking.analyse(video,origin,task.signal,report,details.times,camera,windows?.observe);
+        if(match&&!origin)match.referenceTime=match.start.t;
+        if(!match&&windows&&!task.signal.aborted){
+          const retry=await Impact.scan(video,clip,task.signal,f=>progress(.60+.09*f),null,details,camera,windows.times());
+          if(retry&&!task.signal.aborted){
+            match=retry.result;
+            if(match||!impact)cue=Math.max(0,retry.at-.04);
+          }
+        }
       }
-      // The audio-assisted start was located on the reference frame.
-      if(match&&!impact)match.referenceTime=match.start.t;
     }catch{ /* A playable clip can still be edited if detection fails. */ }
     if(task.signal.aborted)return;
     if(!match&&!origin){noTrace();return}

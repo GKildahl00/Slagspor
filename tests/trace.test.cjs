@@ -187,6 +187,59 @@ test('Ingen falsk bevægelse i tom video eller en stillestående hvid plet',()=>
   assert.equal(Tracking.detect(frames,null),null);
   assert.equal(Tracking.detect(frames,start),null);
 });
+test('Et kraftigere klik må ikke skjule et senere træf i lyden',()=>{
+  const scores=Array(450).fill(.002);
+  assert.deepEqual(Impact.strikeTimes(scores,4.5),[]);
+  scores[70]=14;scores[71]=8;scores[80]=2;scores[253]=.8;
+  assert.deepEqual(Impact.strikeTimes(scores,4.5),[.7,2.53]);
+});
+test('Spredte målinger på en mulig kurve er ikke nok til en start',()=>{
+  const samples=Array.from({length:10},(_,i)=>({t:start.t+(i+1)*.029,y:start.y-.04*(i+1)}));
+  assert.equal(Impact.continuousLaunch({start,observed:samples},samples),true);
+  const sparse=[samples[0],samples[1],samples[3],samples[8]];
+  assert.equal(Impact.continuousLaunch({start,observed:sparse},samples),false);
+});
+test('Kameraet flytter sig, men først når bolden forlader græsset er der en mulig start',()=>{
+  const w=256,h=384;
+  function tee(x){
+    const img=new Uint8Array(w*h).fill(44);
+    if(x!=null)for(let y=-4;y<=4;y++)for(let dx=-4;dx<=4;dx++){
+      if(dx*dx+y*y<=16)img[(288+y)*w+x+dx]=220;
+    }
+    return img;
+  }
+  const pre={...Motion.identity,e:-10/w},post={...Motion.identity,e:12/w};
+  const a=tee(118),b=tee(128),still=tee(140),empty=tee(null);
+  assert.deepEqual(Impact.origins(a,b,still,w,h,pre,post),[]);
+  const [ball]=Impact.origins(a,b,empty,w,h,pre,post);
+  assert.ok(ball&&Math.abs(ball.x-.5)<.01);
+  assert.equal(Impact.departed(ball,b,still,w,h,post),false);
+  assert.equal(Impact.departed(ball,b,empty,w,h,post),true);
+});
+test('Lydløs sporing afviser kameraryk, øvelsessving og kortvarige pletter',()=>{
+  const frames=Array.from({length:34},(_,i)=>{
+    const f=Math.min(1,Math.max(0,(i-8)/8));
+    const pose={...Motion.identity,e:.015*f,f:-.10*f};
+    const ball=Motion.project({x:.42,y:.8,d:6,change:i>8?120:0},pose);
+    return {t:i/30,pose,balls:[ball]};
+  });
+  assert.equal(Tracking.detect(frames,null),null);
+  const practice=frames.map((frame,i)=>{
+    const balls=i>=9&&i<=11?[]:frame.balls.slice();
+    if(i>=9&&i<=15)balls.push(Motion.project({x:.42,y:.8-(i-8)*.04,d:6,change:110},frame.pose));
+    return {...frame,balls};
+  });
+  assert.equal(Tracking.detect(practice,null),null);
+  const real=practice.map((frame,i)=>i<21?frame:{...frame,
+    balls:[Motion.project({x:.42,y:.8-(i-20)*.04,d:6,change:110},frame.pose)]});
+  const tracked=Tracking.detect(real,null);
+  assert.ok(tracked);
+  assert.equal(tracked.start.t,20/30);
+  assert.ok(Math.abs(tracked.start.y-.70)<1e-8);
+  assert.equal(Tracking.detect(real.slice(19),null),null);
+  const stale=real.map((f,i)=>i<22?f:{...f,balls:f.balls.map(b=>({...b,change:0}))});
+  assert.equal(Tracking.detect(stale,null),null);
+});
 test('Korte klip holder alle tidsmarkører inden for filmen',()=>{
   const m=Trace.create(start,.99,[{t:.85,x:.26,y:.78},{t:.98,x:.28,y:.70}]);
   assert.ok(m.points.every((p,i)=>p.t<=.99&&(!i||p.t>m.points[i-1].t)));
