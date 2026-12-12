@@ -18,9 +18,17 @@ MP4- og MOV-filer med læsbare tidsstempler kan gennemgås billede for billede m
 
 1. Analysen starter automatisk. Slagspor bruger lyden fra træffet og boldens bevægelse i billedet. Uden et tydeligt lydsignal forsøger appen billedanalyse alene. Forhåndsvisningen starter kort før træffet. Du kan vælge **Save video** med det samme, hvis du er tilfreds.
 2. Hvis appen ikke finder en bane, vælg **Edit**, sæt klippet på pause ved træffet, og tryk på bolden. Vælg **Draw trace** for at prøve igen fra det valgte punkt. **Use suggested arc** springer resten af denne analyse over.
-3. I **Edit → Path** kan du vælge **Start**, **Apex** eller **Landing** og flytte punktet. Ved første manuelle rettelse erstattes den målte form af en glat kurve gennem de tre punkter. Flyt afspilningshovedet og vælg **Set … at …** for at justere tiden. **Cancel** fortryder redigeringen.
+3. I **Edit → Path** kan du vælge **Start**, **Apex** eller **Landing** og flytte punktet. Hold fingeren på punktet for at se et udsnit af videoen forstørret 4 gange. Sigt med krydset i udsnittet. Ved første manuelle rettelse erstattes den målte form af en glat kurve gennem de tre punkter. Flyt afspilningshovedet og vælg **Set … at …** for at justere tiden.
 4. **Edit → Style** ændrer farve, tykkelse og synlighed. **Opacity** går fra 0 % (usynlig) til 100 % (helt dækkende). **Reset** gendanner det mellemtykke, rødorange spor med 70 % synlighed. **Fade** kan tone sporet ud efter landingen med valgfri ventetid og varighed.
 5. Se resultatet med **Done**. Vælg **Save video** og hold appen åben under afspilningen. Hele klippet eksporteres. **Share and save** åbner delearket på understøttede enheder. **Download file** henter en ny kopi. Lydknappen styrer kun forhåndsvisningen.
+
+### Spor slaget igen
+
+Hvis den automatiske bane er forkert, skal du vælge **Edit → Path → Retrace**. Brug pilene til at finde træffet, tryk på bolden, og finjuster startpunktet med forstørrelsen. Tryk på **Track again** for at analysere videoen på ny fra det valgte punkt og tidspunkt. Farve, tykkelse, synlighed og udtoning bevares.
+
+Tryk på afspilning for at kontrollere resultatet. Hvis bolden ikke kan følges, viser appen en foreslået kurve. Vælg **Done** for at beholde resultatet eller **Cancel** for at vende tilbage til sporet fra før redigeringen.
+
+### Præcision og eksport
 
 Spidsen følger boldens målte positioner. Slagspor udglatter små udsving i stregen bag bolden. Når bolden forsvinder, er resten af flugten og landingen skøn. Standardforslaget bruger op til 4,2 sekunders flyvetid.
 

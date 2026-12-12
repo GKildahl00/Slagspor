@@ -46,11 +46,14 @@ p{color:var(--dim);font-size:15px}
 .intro p{font-size:16px;margin:10px auto 21px;max-width:344px;text-wrap:balance}
 .privacy{font-size:12px;justify-content:center;color:#99b2a5;gap:6px;margin-top:clamp(8px,2vh,20px)}
 .privacy svg{width:14px;height:14px}
-#viewer{display:flex;align-items:center;justify-content:center;background:#03130e;border-radius:18px;overflow:hidden}
+#viewer{position:relative;display:flex;align-items:center;justify-content:center;background:#03130e;border-radius:18px;overflow:hidden}
 #stage{position:relative;width:min(100%, var(--stage-width,100%));aspect-ratio:var(--ratio, 9/16);user-select:none;-webkit-user-select:none}
 #video,#layer,#handles{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
 #video{object-fit:fill}
-#stage.interactive{cursor:crosshair;touch-action:none}
+#stage.interactive{cursor:crosshair;touch-action:none;-webkit-touch-callout:none}
+#loupe{position:absolute;top:10px;right:10px;width:clamp(82px,32%,132px);height:auto;pointer-events:none;
+  background:#03130e;border-radius:18px;box-shadow:0 0 0 2px #fff,0 3px 14px #0009}
+#loupe.left{left:10px;right:auto}
 #handles i{position:absolute;width:14px;height:14px;transform:translate(-50%,-50%);background:rgba(7,31,25,.28);border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #06271ac9,0 1px 4px #0006}
 #handles i.on{background:rgba(206,252,85,.28);border-color:var(--lime)}
 #panel{min-width:0;display:flow-root}
@@ -78,7 +81,12 @@ input[type=range]{margin:0;display:block;min-width:0;width:100%;height:44px;acce
 .switch.slim button[aria-pressed=true]{color:var(--lime);border-color:var(--lime);background:#1b3828}
 .pane{margin:12px auto;text-align:center}
 .pane p{font-size:13px;margin:9px auto 0;text-wrap:balance}
+/* A different hint must not resize the video during a drag. */
+#manualHint,#curveHint{min-height:2.9em;display:grid;place-items:center}
 .textAction{font-size:14px;color:var(--lime);min-height:44px;margin:auto}
+.pointActions{display:flex;align-items:center;justify-content:space-evenly}
+.pointActions .textAction{margin:0;gap:5px}
+#retrace svg{width:17px;height:17px}
 #colors{justify-content:space-evenly;margin-bottom:12px}
 #colors button{width:44px;height:44px;min-height:44px}
 #colors button:before{content:"";background:var(--swatch);width:29px;height:29px;border-radius:50%}

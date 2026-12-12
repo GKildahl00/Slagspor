@@ -2,11 +2,13 @@
   'use strict';
   const $=id=>document.getElementById(id);
   const video=$('video'),stage=$('stage'),layer=$('layer'),ctx=layer.getContext('2d');
+  const loupe=$('loupe'),zoom=loupe.getContext('2d'),curveHint=$('curveHint').textContent;
   const {clamp,anchors}=Trace;
   const modes=['home','preview','editor'];
   let mode='home',tab='curve',handle=0,model=null,snapshot=null,manualPoint=null;
   let job=null,source=null,output=null,drag=null,clockId=null,notice='';
   let clip=null,details={},cue=0,pausedFrame=null,pose=Motion.identity;
+  let returnTime=0,retraceNotice='';
   const time=t=>{
     const digits=details.fps>100?3:2,scale=10**digits;
     const ticks=Math.round(scale*(t||0));
@@ -46,7 +48,7 @@
   };
   $('help').onclick=()=>dialog('How to use Slagspor',
     'Choose a clip of one shot with the sound of impact. Slagspor tracks the ball automatically and compensates for small camera movements.\n\n'+
-    'If no trace appears, open Edit. Pause at impact, use the arrows to find the frame, then tap the ball.\n\n'+
+    'If the trace is wrong, choose Edit → Path → Retrace. If no trace appears, open Edit. Pause at impact, use the arrows to find the frame and tap the ball. Hold and drag to see a close-up.\n\n'+
     'In Edit, use Style to change the colour, width and opacity. Moving a point replaces the tracked shape with a smooth arc through Start, Apex and Landing. The estimated landing is a visual guide.\n\n'+
     'Save video creates a new copy. Keep the app open during export. Your original stays unchanged.');
 
@@ -68,6 +70,7 @@
     observer.observe($('panel'));observer.observe($('busy'));
   }
   function show(next){
+    endDrag();
     mode=next;
     for(const id of modes)visible(id,id===mode||(id==='editor'&&mode==='manual'));
     visible('manual',mode==='manual');
@@ -110,7 +113,7 @@
     // Keep the scrubber at the requested time but draw on the frame on screen.
     const frameTime=paused ? pausedFrame??VideoInfo.frameTime(details.times,at) : at;
     pose=Motion.at(model?.motion,frameTime);
-    if(model)Trace.draw(ctx,model,full?anchors(model)[2].t:frameTime,pose);
+    if(model&&mode!=='manual'&&mode!=='analysing')Trace.draw(ctx,model,full?anchors(model)[2].t:frameTime,pose);
     visible('handles',showHandles||manual&&!!manualPoint);
     stage.classList.toggle('interactive',manual||showHandles);
     const points=showHandles?anchors(model).map(p=>Motion.project(p,pose)):manual&&manualPoint?[manualPoint]:[];
@@ -121,17 +124,22 @@
         el.classList.toggle('on',i===handle||manual);
       }
     });
+    if(drag){
+      const point=manual?manualPoint:showHandles?points[handle]:null;
+      if(point)drawLoupe(point);
+      else endDrag();
+    }
     $('scrub').value=at;
     $('scrub').style.setProperty('--progress',100*at/video.duration+'%');
     $('current').textContent=time(at);
     glyph('play',paused?'play':'pause',paused?'Play':'Pause');
     glyph('sound',video.muted?'muted':'audio',video.muted?'Unmute':'Mute');
     if(mode==='manual'){
-      $('mark').disabled=!manualPoint||!paused||video.currentTime>video.duration-.15;
+      $('mark').disabled=!manualPoint||!paused||video.seeking||video.currentTime>video.duration-.15;
       $('manualHint').textContent=video.currentTime>video.duration-.15 ?
         'Choose an earlier time to leave room for the flight.' :
-        manualPoint?'Drag the marker or draw the trace from '+time(at)+'.':
-        'Pause where the club hits the ball, then tap the ball in the video.';
+        manualPoint?'Drag to fine-tune the start at '+time(at)+'.':
+        'Pause at impact, then tap the ball. Hold and drag to zoom in.';
     }
     if(showHandles){
       $('setTime').textContent='Set '+['start','apex','landing'][handle]+' at '+time(at);
@@ -153,7 +161,7 @@
   video.addEventListener('play',()=>{pausedFrame=null;stopClock();clock()});
   video.addEventListener('seeking',()=>{
     pausedFrame=null;
-    if(!rvfc||!video.paused||!model||mode==='exporting')return;
+    if(!rvfc||!video.paused||!model||mode==='exporting'||mode==='analysing')return;
     stopClock();
     clockId=video.requestVideoFrameCallback((_,frame)=>{
       clockId=null;
@@ -189,13 +197,14 @@
     $('speed').textContent=String(video.playbackRate)+'×';
   };
   function release(){
+    endDrag();
     job?.abort();job=null;
     video.pause();stopClock();video.removeAttribute('src');video.load();
     if(source)URL.revokeObjectURL(source);
     if(output)URL.revokeObjectURL(output);
     source=output=null;
     clip=null;details={};cue=0;pausedFrame=null;
-    model=snapshot=manualPoint=drag=null;
+    model=snapshot=manualPoint=null;retraceNotice='';
     $('file').value='';
   }
   $('back').onclick=()=>{
@@ -264,21 +273,32 @@
   }
   function cancelManual(){
     manualPoint=null;
-    preview(false);
+    if(!model){preview(false);return}
+    show('editor');setTime(returnTime);
   }
+  function chooseStart(){
+    video.pause();
+    returnTime=video.currentTime;
+    manualPoint=null;
+    $('manualTitle').textContent=model?'Choose a new start':'Set the start point';
+    $('mark').textContent=model?'Track again':'Draw trace';
+    show('manual');
+    if(model)setTime(anchors(model)[0].t);
+  }
+  $('retrace').onclick=chooseStart;
   $('manualCancel').onclick=cancelManual;
   async function analyse(origin){
     video.pause();
     const task=job=new AbortController();
     busy('analysing',origin?'Tracing your shot…':'Finding impact…',
       origin?'Following the ball from your start point.':'Checking the sound and motion in your clip.',
-      origin?'Use suggested arc':'Cancel');
+      origin&&!model?'Use suggested arc':'Cancel');
     const camera=Motion.create(video);
-    if(origin)camera.sample(origin.t);
     let match;
     try{
+      if(origin)camera.sample(origin.t);
       const onScan=f=>{
-        progress(.04+.65*f);
+        progress(.04+(origin ? .35 : .65)*f);
         if(f>.08){
           $('busyTitle').textContent='Tracing your shot…';
           $('busyHint').textContent='Following the ball across the video.';
@@ -287,7 +307,11 @@
       const impact=await Impact.scan(video,clip,task.signal,onScan,origin,details,camera);
       if(task.signal.aborted)return;
       if(impact)cue=Math.max(0,impact.at-.04);
-      match=impact ? impact.result : await Tracking.analyse(video,origin,task.signal,onScan,details.times,camera);
+      match=impact?.result;
+      if(!impact||(!match&&origin)){
+        const report=origin?f=>progress(.39+.30*f):onScan;
+        match=await Tracking.analyse(video,origin,task.signal,report,details.times,camera);
+      }
       // The audio-assisted start was located on the reference frame.
       if(match&&!impact)match.referenceTime=match.start.t;
     }catch{ /* A playable clip can still be edited if detection fails. */ }
@@ -309,20 +333,35 @@
   }
   $('skip').onclick=()=>{
     job?.abort();
-    if(mode==='analysing'&&manualPoint)finishTrace(manualPoint,[],false);
+    if(mode==='analysing'&&model)cancelManual();
+    else if(mode==='analysing'&&manualPoint)finishTrace(manualPoint,[],false);
     else if(mode==='loading'||mode==='analysing'){release();show('home')}
   };
   $('mark').onclick=()=>{
     if(!manualPoint||$('mark').disabled)return;
-    manualPoint.t=video.currentTime;analyse(manualPoint);
+    // Keep the chosen time even if the user requests the suggested arc
+    // while analysis is seeking through other frames.
+    manualPoint.t=video.currentTime;
+    analyse(manualPoint);
   };
   function finishTrace(origin,observed,landed,flight,motion=[]){
+    const previous=model;
     model=Trace.create(origin,video.duration,observed,landed,flight);
     model.motion=motion;
-    notice=model.landed?'Tracked to landing.':
+    const result=model.landed?'Tracked to landing.':
       observed.length?'Landing estimated. Adjust it in Edit.':
       'Suggested arc from your start point. Adjust the apex and landing in Edit.';
     manualPoint=null;video.playbackRate=1;$('speed').textContent='1×';
+    if(previous){
+      // Keep style choices, but use only the new flight and camera samples.
+      for(const field of Object.keys(Trace.defaults))model[field]=previous[field];
+      retraceNotice=result;
+      $('curveHint').textContent=!observed.length?'Ball not found. Suggested arc only. Cancel to restore the original.':
+        model.landed?'Tracked to landing. Press play to review.':'Ball tracked. Landing estimated. Press play to review.';
+      show('editor');switchTab('curve');
+      return;
+    }
+    notice=result;
     preview(true);
   }
   function preview(replay){
@@ -339,48 +378,100 @@
       video.play().catch(e=>{if(e.name!=='AbortError'&&mode==='preview'&&model===current)setTime(anchors(model)[2].t)});
     }else setTime(anchors(model)[2].t);
   }
-  function place(event){
-    const r=stage.getBoundingClientRect();
-    const xy={x:clamp((event.clientX-r.left)/r.width,0,1),y:clamp((event.clientY-r.top)/r.height,0,1)};
-    if(mode==='manual')manualPoint={...xy,t:video.currentTime};
-    else Trace.adjust(model,handle,Motion.restore(xy,pose));
+  // Sample the original video. A copy of the overlay would hide the ball
+  // behind the marker and lose detail on a phone-sized preview.
+  function drawLoupe(point){
+    if(video.readyState<2)return;
+    const viewer=$('viewer').getBoundingClientRect(),r=stage.getBoundingClientRect();
+    if(!r.width||!r.height)return;
+    loupe.hidden=false;
+    const width=loupe.getBoundingClientRect().width,size=loupe.width;
+    const x=r.left-viewer.left+point.x*r.width,y=r.top-viewer.top+point.y*r.height;
+    // Leave room for the thumb, with a little slack before switching back.
+    const nearRight=x>viewer.width-width-46&&y<width+46;
+    if(nearRight)loupe.classList.add('left');
+    else if(x<viewer.width-width-62||y>width+62)loupe.classList.remove('left');
+
+    // Keep the crosshair centred even when the crop extends past an edge.
+    const spanX=width/(4*r.width),spanY=width/(4*r.height);
+    const left=point.x-spanX/2,top=point.y-spanY/2;
+    const sx=Math.max(0,left),sy=Math.max(0,top);
+    const sw=Math.min(1,left+spanX)-sx,sh=Math.min(1,top+spanY)-sy;
+    const w=video.videoWidth,h=video.videoHeight;
+    zoom.clearRect(0,0,size,size);
+    if(sw>0&&sh>0)zoom.drawImage(video,sx*w,sy*h,sw*w,sh*h,
+      (sx-left)*size/spanX,(sy-top)*size/spanY,sw*size/spanX,sh*size/spanY);
+    zoom.save();
+    zoom.translate(size/2,size/2);
+    zoom.beginPath();
+    for(let i=0;i<4;i++){
+      zoom.moveTo(13,0);zoom.lineTo(39,0);zoom.rotate(Math.PI/2);
+    }
+    zoom.lineCap='round';
+    zoom.lineWidth=9;zoom.strokeStyle='#06271acc';zoom.stroke();
+    zoom.lineWidth=4;zoom.strokeStyle='#cefc55';zoom.stroke();
+    zoom.restore();
+  }
+  function endDrag(event){
+    if(!drag||(event?.pointerId!=null&&event.pointerId!==drag.id))return;
+    const id=drag.id;
+    drag=null;loupe.hidden=true;loupe.classList.remove('left');
+    if(stage.hasPointerCapture(id))stage.releasePointerCapture(id);
+  }
+  function adjust(changes){
+    Trace.adjust(model,handle,changes);
+    if(retraceNotice){retraceNotice='';$('curveHint').textContent=curveHint}
     paint();
   }
+  function place(event){
+    const r=stage.getBoundingClientRect();
+    const xy={x:clamp((event.clientX-r.left+drag.dx)/r.width,0,1),
+      y:clamp((event.clientY-r.top+drag.dy)/r.height,0,1)};
+    if(mode==='manual'){manualPoint=xy;paint()}
+    else adjust(Motion.restore(xy,pose));
+  }
   stage.addEventListener('pointerdown',event=>{
-    if(!event.isPrimary||event.button!==0)return;
+    if(!event.isPrimary||event.button!==0||drag)return;
     if(!stage.classList.contains('interactive')){if(mode!=='exporting')play();return}
     event.preventDefault();
+    const r=stage.getBoundingClientRect(),x=event.clientX,y=event.clientY;
+    const points=mode==='manual'?(manualPoint?[manualPoint]:[]):anchors(model).map(p=>Motion.project(p,pose));
+    const hits=points.map(p=>Math.hypot(x-r.left-p.x*r.width,y-r.top-p.y*r.height));
+    const nearest=Math.min(...hits),index=hits.indexOf(nearest);
+    drag={id:event.pointerId,x,y,dx:0,dy:0,moved:nearest>22};
+    stage.setPointerCapture(event.pointerId);
+    if(drag.moved){place(event);return}
     if(mode==='editor'){
-      const r=stage.getBoundingClientRect();
-      const hit=anchors(model).map(p=>Motion.project(p,pose)).map(p=>Math.hypot(event.clientX-r.left-p.x*r.width,event.clientY-r.top-p.y*r.height));
-      const min=Math.min(...hit);
-      if(min<=22){
-        // Keep the frame still under the finger when the camera has moved.
-        handle=hit.indexOf(min);select('points','handle',handle);paint();
-        drag={id:event.pointerId,x:event.clientX,y:event.clientY,moved:false};
-        stage.setPointerCapture(event.pointerId);return;
-      }
+      handle=index;select('points','handle',handle);
     }
-    drag={id:event.pointerId,moved:true};stage.setPointerCapture(event.pointerId);place(event);
+    // Grab anywhere within the touch target without snapping the point to
+    // the finger or changing the video's current frame.
+    drag.dx=r.left+points[index].x*r.width-x;
+    drag.dy=r.top+points[index].y*r.height-y;
+    paint();
   });
   stage.addEventListener('pointermove',event=>{
     if(drag?.id!==event.pointerId)return;
     if(!drag.moved && Math.hypot(event.clientX-drag.x,event.clientY-drag.y)<2)return;
     drag.moved=true;place(event);
   });
-  stage.addEventListener('lostpointercapture',()=>drag=null);
+  for(const name of ['pointerup','pointercancel','lostpointercapture'])stage.addEventListener(name,endDrag);
+  window.addEventListener('blur',endDrag);
+  document.addEventListener('visibilitychange',endDrag);
 
   // Editing is transactional. Cancelling restores all coordinates and settings.
   $('edit').onclick=()=>{
     video.pause();
-    if(!model){show('manual');return}
+    if(!model){chooseStart();return}
+    retraceNotice='';$('curveHint').textContent=curveHint;
     snapshot=structuredClone(model);
     show('editor');switchTab('curve');
   };
   function cancelEdit(){model=snapshot;snapshot=null;preview(false)}
   $('cancel').onclick=cancelEdit;
   $('done').onclick=()=>{
-    if(JSON.stringify(snapshot.points)!==JSON.stringify(model.points))notice='Trace adjusted.';
+    if(retraceNotice)notice=retraceNotice;
+    else if(JSON.stringify(snapshot.points)!==JSON.stringify(model.points))notice='Trace adjusted.';
     snapshot=null;preview(true);
   };
   function pick(i){
@@ -406,7 +497,7 @@
     if((handle>0&&t-p[handle-1].t<.015)||(handle<2&&p[handle+1].t-t<.015)){
       dialog('Choose another time','Start must come before the apex and landing must follow it. Adjust the other times first.');return;
     }
-    Trace.adjust(model,handle,{t});paint();
+    adjust({t});
   };
   for(const [name,value] of Object.entries({'Red-orange':Trace.defaults.color,'Red':'#f51a35','Yellow':'#ffe330','Lime':'#bafd32','Blue':'#208bff','White':'#ffffff'})){
     const b=document.createElement('button');b.dataset.color=value;b.style.setProperty('--swatch',value);

@@ -64,6 +64,7 @@
           <canvas id="layer" aria-label="Ball flight overlay"></canvas>
           <div id="handles" hidden><i></i><i></i><i></i></div>
         </div>
+        <canvas id="loupe" width="320" height="320" aria-hidden="true" hidden></canvas>
       </div>
       <div id="panel">
         <div id="controls">
@@ -89,7 +90,7 @@
         </div>
         <div id="editor" hidden>
           <div id="manual" hidden>
-            <h2>Set the start point</h2>
+            <h2 id="manualTitle">Set the start point</h2>
             <p id="manualHint">Pause at impact, then tap the ball in the video.</p>
             <div class="row">
               <button class="secondary" id="manualCancel">Cancel</button>
@@ -106,8 +107,11 @@
               <div id="points" class="switch slim">
                 <button data-handle="0">Start</button><button data-handle="1">Apex</button><button data-handle="2">Landing</button>
               </div>
-              <p>Drag a point or tap the video. Scrub to a different frame to change its timing.</p>
-              <button id="setTime" class="textAction">Set time</button>
+              <p id="curveHint" role="status">Drag a point to zoom in. Use Retrace to track the ball from a new start.</p>
+              <div class="pointActions">
+                <button id="setTime" class="textAction">Set time</button>
+                <button id="retrace" class="textAction"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 6M4 4v6h6"/></svg>Retrace</button>
+              </div>
             </div>
             <div id="style" class="pane" hidden>
               <div id="colors" aria-label="Trace colour"></div>

@@ -11,6 +11,14 @@ const app=pathToFileURL(path.resolve(__dirname,'../index.html')).href;
   page.on('pageerror',e=>errors.push(e.message));
   const click=id=>page.locator('#'+id).click();
   const shown=id=>page.locator('#'+id).waitFor({state:'visible',timeout:22000});
+  const ready=()=>page.waitForFunction(()=>{
+    const v=document.querySelector('video');
+    return v.paused&&!v.seeking&&v.readyState>=2;
+  });
+  const centre=async locator=>{
+    const r=await locator.boundingBox();
+    return {x:r.x+r.width/2,y:r.y+r.height/2};
+  };
   try{
     await page.goto(app);
     await click('example');await shown('busy');
@@ -39,6 +47,53 @@ const app=pathToFileURL(path.resolve(__dirname,'../index.html')).href;
     assert.equal(await page.innerText('#current'),'0:00.90');
     await page.locator('[data-handle="2"]').click();
     assert.match(await page.innerText('#current'),/0:05\.1/);
+    await ready();
+    const landingTime=await page.innerText('#current');
+    await click('retrace');await shown('manual');await ready();
+    assert.ok(await page.locator('#mark').isDisabled());
+    await click('manualCancel');await ready();
+    assert.equal(await page.innerText('#current'),landingTime);
+
+    // Grabbing slightly off centre must not snap the marker to the finger.
+    const first=page.locator('#handles i').first(),stage=page.locator('#stage');
+    const start=await centre(first),box=await stage.boundingBox();
+    const nx=(start.x-box.x)/box.width,ny=(start.y-box.y)/box.height;
+    await page.mouse.move(start.x+8,start.y);await page.mouse.down();
+    await shown('loupe');
+    await page.mouse.move(start.x+17,start.y-10);
+    const moved=await centre(first);
+    assert.ok(Math.abs(moved.x-start.x-9)<1&&Math.abs(moved.y-start.y+10)<1);
+    assert.equal(await page.innerText('#current'),landingTime);
+    await page.mouse.move(box.x+box.width-5,box.y+5);
+    assert.ok(await page.locator('#loupe.left').isVisible());
+    await page.mouse.up();
+    assert.ok(await page.locator('#loupe').isHidden());
+    await click('cancel');await click('edit');await ready();
+    // Introduce a wrong start. Retracing must run detection again, without
+    // drawing the old path over the frame used to choose the new start.
+    await page.locator('[data-tab=style]').click();await page.locator('#opacity').fill('42');
+    await page.locator('[data-tab=curve]').click();await ready();
+    await stage.tap({position:{x:50,y:45}});
+    await click('retrace');await shown('manual');await ready();
+    assert.ok(await page.evaluate(()=>{
+      const layer=document.querySelector('#layer');
+      return !layer.getContext('2d').getImageData(0,0,layer.width,layer.height).data.some(Boolean);
+    }));
+    const pick=await stage.boundingBox();
+    await page.mouse.move(pick.x+nx*pick.width,pick.y+ny*pick.height);
+    await page.mouse.down();await shown('loupe');
+    assert.equal((await stage.boundingBox()).height,pick.height);
+    await page.mouse.up();await click('mark');await shown('busy');
+    assert.equal(await page.innerText('#skip'),'Cancel');
+    await shown('editTools');await ready();
+    assert.match(await page.innerText('#curveHint'),/Tracked to landing/);
+    const tracked=await centre(first),after=await stage.boundingBox();
+    assert.ok(Math.abs(tracked.x-after.x-nx*after.width)<1);
+    assert.ok(Math.abs(tracked.y-after.y-ny*after.height)<1);
+    await page.locator('[data-tab=style]').click();
+    assert.equal(await page.innerText('#opacityValue'),'42%');
+    await click('cancel');await click('edit');
+    console.log('Precision drag, retracking, style retention and cancel passed.');
     await page.locator('[data-tab=style]').click();
     assert.equal(await page.locator('#opacity').inputValue(),'70');
     for(const [width,height] of [[320,568],[844,390],[568,320],[390,844]]){
@@ -113,10 +168,25 @@ const app=pathToFileURL(path.resolve(__dirname,'../index.html')).href;
     await click('edit');await shown('manual');
     await click('manualCancel');await shown('preview');
     await click('edit');await shown('manual');
+    await click('next');await ready();
+    const manualTime=await page.innerText('#current');
     await page.locator('#stage').tap({position:{x:80,y:265}});
-    await click('mark');await shown('preview');
+    await click('mark');await shown('busy');
+    assert.equal(await page.innerText('#skip'),'Use suggested arc');
+    await click('skip');await shown('preview');
     assert.match(await page.innerText('#status'),/Suggested arc/);
-    await click('edit');await page.locator('[data-handle="1"]').click();
+    await click('edit');await ready();
+    assert.equal(await page.innerText('#current'),manualTime);
+    await click('retrace');await ready();
+    await page.locator('#stage').tap({position:{x:90,y:270}});
+    await click('mark');await shown('busy');await click('skip');
+    await shown('editTools');await ready();
+    assert.equal(await page.innerText('#current'),manualTime);
+    await click('retrace');await ready();
+    await page.locator('#stage').tap({position:{x:90,y:270}});
+    await click('mark');await shown('editTools');
+    assert.match(await page.innerText('#curveHint'),/Ball not found/);
+    await page.locator('[data-handle="1"]').click();
     await page.locator('#stage').tap({position:{x:140,y:65}});
     await click('cancel');await click('save');await shown('download');
     const peak=await page.evaluate(async()=>{
