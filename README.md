@@ -1,0 +1,58 @@
+# Slagspor 1.1
+
+Slagspor tegner boldens bane i en golfvideo. Appen er på engelsk. Vejledningen her er på dansk. Video og lyd behandles på enheden. Appen bruger ingen kameraadgang og uploader ingen klip.
+
+## Kom i gang
+
+1. Åbn projektmappen `C:\code\Slagspor` med **File → Open Folder** i VS Code.
+2. Åbn `index.html` i Chrome, eller brug Live Server. Der er intet byggetrin.
+3. Vælg **Try an example** eller **Choose video**. Klippene kan ligge i Overførsler uden for webprojektet. Vælg en video med ét slag og gerne tydelig lyd fra træffet.
+
+## Se oplysninger om din video
+
+Tryk på **ⓘ** i toppen af afspilleren. **Video details** viser oplysninger om originalen, herunder filnavn, opløsning, gennemsnitlig billedhastighed, varighed, antal billeder, format, codec, filstørrelse og samlet bitrate, når de er tilgængelige. Billedhastigheden er et gennemsnit for den afspillede del af videosporet. Ved variabel billedhastighed kan den afvige fra kameraets indstilling.
+
+MP4- og MOV-filer med læsbare tidsstempler kan gennemgås billede for billede med pilene. Hvis tidsdata mangler, bruges et trin på 1/30 sekund. Appen viser kun en målt billedhastighed, når den kan beregnes. Den måler ingen slaglængde eller boldhastighed.
+
+## Tegn og rediger
+
+1. Analysen starter automatisk. Slagspor bruger lyden fra træffet og boldens bevægelse i billedet. Uden et tydeligt lydsignal forsøger appen billedanalyse alene. Forhåndsvisningen starter kort før træffet. Du kan vælge **Save video** med det samme, hvis du er tilfreds.
+2. Hvis appen ikke finder en bane, vælg **Edit**, sæt klippet på pause ved træffet, og tryk på bolden. Vælg **Draw trace** for at prøve igen fra det valgte punkt. **Use suggested arc** springer resten af denne analyse over.
+3. I **Edit → Path** kan du vælge **Start**, **Apex** eller **Landing** og flytte punktet. Ved første manuelle rettelse erstattes den målte form af en glat kurve gennem de tre punkter. Flyt afspilningshovedet og vælg **Set … at …** for at justere tiden. **Cancel** fortryder redigeringen.
+4. **Edit → Style** ændrer farve, tykkelse og synlighed. **Opacity** går fra 0 % (usynlig) til 100 % (helt dækkende). **Reset** gendanner det mellemtykke, rødorange spor med 70 % synlighed. **Fade** kan tone sporet ud efter landingen med valgfri ventetid og varighed.
+5. Se resultatet med **Done**. Vælg **Save video** og hold appen åben under afspilningen. Hele klippet eksporteres. **Share and save** åbner delearket på understøttede enheder. **Download file** henter en ny kopi. Lydknappen styrer kun forhåndsvisningen.
+
+Spidsen følger boldens målte positioner. Slagspor udglatter små udsving i stregen bag bolden. Når bolden forsvinder, er resten af flugten og landingen skøn. Standardforslaget bruger op til 4,2 sekunders flyvetid.
+
+Ved håndholdte optagelser bruger Slagspor genkendelige detaljer i baggrunden til at korrigere for små kamerabevægelser i afspilleren, under redigering og i den gemte video. Store panoreringer, kraftig zoom eller en utydelig baggrund kan få sporet til at forskyde sig. Selve videobilledet beskæres ikke.
+
+Eksport genkoder klippet med op til 30 billeder i sekundet og højst 1920 × 1080 eller 1080 × 1920 pixel. MP4 foretrækkes med WebM som alternativ. Eksport i realtid kan give små tidsafvigelser. Understøttelse af HEVC, HDR, slowmotion og deling afhænger af enheden og browseren. Kontrollér lyd og timing i det gemte klip.
+
+## GitHub Pages og iPhone
+
+1. Opret et separat GitHub-repository med navnet `Slagspor`. Med GitHub Free skal det være offentligt for at bruge Pages.
+2. Læg projektets indhold på grenen `main`, med `index.html` direkte i roden. Hold testvideoerne uden for projektmappen.
+3. I Slagspors repository skal du åbne **Settings → Pages** og vælge **Deploy from a branch**, **main** og **/(root)**. Tryk på **Save**.
+4. Åbn linket under **Settings → Pages**, når udgivelsen er færdig. Slagspor har sin egen adresse under `/Slagspor/`. Du kan beholde andre projekter på samme GitHub-konto.
+
+Åbn det publicerede HTTPS-link i Safari på iPhone. Brug **Del → Føj til hjemmeskærm**, og vælg at åbne som webapp, hvis iPhone viser det valg. Appens filer kan gemmes lokalt efter første indlæsning via HTTPS. Øg cacheversionen i `sw.js` ved udgivelse af nye filer. Luk og åbn alle faner med appen efter en opdatering.
+
+## Projektstruktur
+
+| Placering | Indhold |
+| --- | --- |
+| `index.html`, `css/style.css` | Skærme, knapper og layout |
+| `js/app.js` | Import, afspiller, redigering og deling |
+| `js/impact.js` | Registrering af slaglyd, startposition og sporing af bolden i luften |
+| `js/tracking.js` | Visuel sporing og læsning af videobilleder |
+| `js/video-info.js` | Metadata og billedtider for MP4 og MOV |
+| `js/motion.js` | Kamerabevægelse og placering af sporet i hvert billede |
+| `js/trace.js` | Kurve, udglatning, timing, bredde, farve, synlighed og udtoning |
+| `js/export.js` | Sammenlægning af video, spor og lyd |
+| `icons/`, `images/` | Logo, ikoner, illustration og indbygget testklip |
+| `manifest.webmanifest`, `sw.js` | Webapp og lokal cache |
+| `tests/` | Funktionsprøver og browsertest |
+
+## Test
+
+Kør `node --test tests/trace.test.cjs` fra projektmappen med en nyere Node.js. Browsertesten `node tests/browser.cjs` kræver også Playwright og Chrome. De bruges kun under udvikling. Kontrollér også funktionerne i Safari på en fysisk iPhone før almindelig brug.

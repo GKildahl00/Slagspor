@@ -1,0 +1,11 @@
+# Keep recordings, test captures and tool dependencies out of the web project.
+*.mov
+*.MOV
+*.mp4
+*.MP4
+*.webm
+*.m4v
+output/
+node_modules/
+.DS_Store
+Thumbs.db
