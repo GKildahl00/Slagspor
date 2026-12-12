@@ -1,0 +1,166 @@
+// Conservative detector for a light ball, a fixed camera and one shot.
+// Only keep coordinates and two small images. No upload or model download.
+const Tracking=(()=>{
+  function seek(video,time,signal){
+    if(signal?.aborted) return Promise.reject(signal.reason);
+    if(Math.abs(video.currentTime-time)<.0001 && !video.seeking && video.readyState>=2) return Promise.resolve();
+    return new Promise((resolve,reject)=>{
+      const finish=err=>{
+        clearTimeout(timer);
+        video.removeEventListener('seeked',done);
+        signal?.removeEventListener('abort',abort);
+        err ? reject(err) : resolve();
+      };
+      const timer=setTimeout(()=>finish(new Error('The video took too long to load.')),3000);
+      // Some decoders signal "seeked" one paint before drawImage switches
+      // to the new frame. Give the compositor a chance to publish it first.
+      const done=()=>requestAnimationFrame(()=>finish()),abort=()=>finish(signal.reason);
+      video.addEventListener('seeked',done);
+      signal?.addEventListener('abort',abort,{once:true});
+      video.currentTime=time;
+    });
+  }
+
+  // When available the decoder gives the exact presentation timestamp,
+  // including edit lists. Fall back to the file timeline for paused seeks
+  // where the browser omits the video frame callback.
+  async function frameTime(video,target,signal,times){
+    let t=VideoInfo.frameTime(times,target);
+    const id=video.requestVideoFrameCallback?.((_,frame)=>{
+      if(Math.abs(frame.mediaTime-target)<.08)t=frame.mediaTime;
+    });
+    try{await seek(video,target,signal)}
+    finally{if(id!==undefined)video.cancelVideoFrameCallback(id)}
+    return t;
+  }
+
+  // Connected components of near-white pixels with a contrasting surround.
+  function spots(data,w,h,previous) {
+    const mask=new Uint8Array(w*h),queue=new Int32Array(w*h);
+    for(let i=0,j=0;i<mask.length;i++,j+=4){
+      const r=data[j],g=data[j+1],b=data[j+2];
+      if(r>165 && g>165 && b>160 && Math.max(r,g,b)-Math.min(r,g,b)<47) mask[i]=Math.min(r,g,b)>233?2:1;
+    }
+    const found=[],maxD=Math.max(w,h)*.049;
+    for(let k=0;k<mask.length;k++){
+      if(!mask[k])continue;
+      let n=1,sx=0,sy=0,minX=w,minY=h,maxX=0,maxY=0;
+      const level=mask[k];queue[0]=k; mask[k]=0;
+      for(let j=0;j<n;j++){
+        const s=queue[j],x=s%w,y=Math.floor(s/w);
+        sx+=x;sy+=y;minX=Math.min(minX,x);maxX=Math.max(maxX,x);
+        minY=Math.min(minY,y);maxY=Math.max(maxY,y);
+        for(const v of [s-1,s+1,s-w,s+w])if(mask[v]===level){mask[v]=0;queue[n++]=v}
+      }
+      const dx=maxX-minX+1,dy=maxY-minY+1,d=Math.max(dx,dy);
+      if(n<3||d>maxD||dx>dy*2.7||dy>dx*2.7||n<dx*dy*.4)continue;
+      const x=Math.round(sx/n),y=Math.round(sy/n),r=Math.ceil(d*.8)+2;
+      if(x<r||x>=w-r||y<r||y>=h-r)continue;
+      const lum=(img,i)=>(img[4*i]+img[4*i+1]+img[4*i+2])/3;
+      const i=y*w+x,value=lum(data,i);
+      const bg=(lum(data,i+r)+lum(data,i-r)+lum(data,i+w*r)+lum(data,i-w*r))/4;
+      if(value-bg<20)continue;
+      const change=previous?value-lum(previous,i):0;
+      found.push({x:(sx/n+.5)/w,y:(sy/n+.5)/h,d,change});
+    }
+    return found.slice(0,250);
+  }
+
+  const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+  function follow(frames,origin,index) {
+    let path=[origin],miss=0,stationary=0,landed=false;
+    for(let i=index;i<frames.length;i++){
+      const prev=path.at(-1), before=path.length>1 ? path[Math.max(0,path.length-4)] : null;
+      const {t,balls}=frames[i],dt=t-prev.t;
+      const velocity=k=>before ? (prev[k]-before[k])/(prev.t-before.t) : 0;
+      const pred={x:prev.x+dt*velocity('x'),y:prev.y+dt*velocity('y')};
+      const speed=Math.hypot(velocity('x'),velocity('y'));
+      let best,score=Infinity;
+      for(const b of balls){
+        if(!before && (b.change<16 || b.y>=origin.y-.006 || dist(b,origin)>.25 || Math.abs(b.x-origin.x)>(origin.y-b.y)*2+.02))continue;
+        if(b.d>Math.max(6,prev.d*1.9) || b.d<prev.d*.24)continue;
+        const error=dist(pred,b);
+        if(before && error>.012+speed*dt*.78+.009*miss) continue;
+        const cost=error+.007*Math.abs(Math.log(b.d/prev.d));
+        if(cost<score){score=cost;best=b}
+      }
+      if(!best){if(++miss>5)break;continue}
+      // Compression can leave a bright ghost at the previous location.
+      // Bridge a short gap if the ball reappears along the same heading.
+      if(before && speed>.09 && dist(best,prev)<.0017 &&
+          frames.slice(i+1,i+7).some(f=>f.balls.some(b=> {
+            const delay=f.t-prev.t;
+            return dist(b,{x:prev.x+velocity('x')*delay,y:prev.y+velocity('y')*delay})<.02 &&
+              dist(b,prev)>.007 && b.change>8;
+          })))continue;
+      miss=0;
+      if(dist(best,prev)<.0017 && prev.y>Math.min(...path.map(p=>p.y))+.06)stationary++;
+      else stationary=0;
+      path.push({...best,t});
+      if(stationary>=3){path.splice(-stationary);landed=true;break}
+    }
+    const rise=origin.y-Math.min(...path.map(p=>p.y));
+    if(path.length<5 || rise<.062) return null;
+    // A continuous trajectory, not unrelated white patches.
+    let length=0;
+    for(let i=1;i<path.length;i++)length+=dist(path[i],path[i-1]);
+    if(length>rise*2.9+.08 || path[3].y>origin.y-.012)return null;
+    let down=false,lastX=origin.x,vertical=0;
+    for(let j=1;j<path.length;j++){
+      const p=path[j],q=path[j-1];
+      if(p.y>q.y+.006)down=true;
+      if(down&&p.y<q.y-.008)return null;
+      vertical+=Math.abs(p.y-q.y);
+      if(j>=4&&Math.abs(p.x-lastX)>.075&&Math.abs(p.y-q.y)<.012)return null;
+      lastX=p.x;
+    }
+    if(length>vertical*1.65+.045)return null;
+    return {start:path[0],observed:path.slice(1),landed,score:rise+path.length*.005};
+  }
+
+  function detect(frames,manual){
+    let winner=null;
+    if(manual){
+      const near=frames[0].balls.filter(b=>dist(b,manual)<.045).sort((a,b)=>dist(a,manual)-dist(b,manual))[0];
+      return follow(frames,{...manual,d:near?.d||7},1);
+    }
+    for(let i=2;i<frames.length;i++){
+      const before=frames[i-1],after=frames[i];
+      for(const b of before.balls){
+        if(b.y<.53 || b.d<3 || b.x<.04 || b.x>.96)continue;
+        if(!frames[i-2].balls.some(p=>dist(p,b)<.006))continue;
+        if(after.balls.some(p=>dist(p,b)<.005))continue;
+        const result=follow(frames,{...b,t:before.t},i);
+        if(result && (!winner || result.score>winner.score))winner=result;
+      }
+    }
+    return winner;
+  }
+
+  async function analyse(video,manual,signal,progress,times,camera){
+    const canvas=document.createElement('canvas'),scale=Math.min(1,768/Math.max(video.videoWidth,video.videoHeight));
+    const w=canvas.width=Math.round(video.videoWidth*scale),h=canvas.height=Math.round(video.videoHeight*scale);
+    const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    const from=manual?.t||0,until=Math.min(video.duration-.001,from+(manual?7:13));
+    const frames=[],began=performance.now(),fps=30;
+    let previous=null;
+    for(let j=0;from+j/fps<=until;j++){
+      const t=await frameTime(video,from+j/fps,signal,times);
+      if(signal.aborted)throw signal.reason;
+      if(frames.length&&t<=frames.at(-1).t+.0001)continue;
+      ctx.drawImage(video,0,0,w,h);
+      if(j%3===0)camera?.sample(t,canvas);
+      const data=ctx.getImageData(0,0,w,h).data;
+      frames.push({t,balls:spots(data,w,h,previous)});
+      previous=data;
+      progress(Math.max((t-from)/(until-from),(performance.now()-began)/14000));
+      if(performance.now()-began>14000)break;
+    }
+    return frames.length>4 ? detect(frames,manual) : null;
+  }
+  return {analyse,seek,frameTime,detect,spots};
+})();
+if(typeof module!=='undefined') module.exports=Tracking;
+
+
+
