@@ -115,7 +115,12 @@ const app=pathToFileURL(path.resolve(__dirname,'../index.html')).href;
     await page.locator('[data-width="1.6"]').click();await page.locator('[aria-label="Blue"]').click();
     await page.locator('[data-tab=after]').click();await page.locator('[data-fade=yes]').click();
     await page.locator('#hold').fill('0.1');
-    await click('done');await click('save');await shown('download');
+    await click('done');await click('viewZoom');
+    const zoomed=await stage.boundingBox();
+    await click('save');await shown('busy');
+    assert.equal(await stage.evaluate(el=>getComputedStyle(el).transform),'none');
+    await shown('download');
+    assert.equal((await stage.boundingBox()).width,zoomed.width);
     const blue=await page.evaluate(async()=>{
       const v=document.createElement('video');v.muted=true;
       const canvas=document.createElement('canvas'),c=canvas.getContext('2d',{willReadFrequently:true});

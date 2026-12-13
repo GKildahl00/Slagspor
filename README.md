@@ -22,6 +22,12 @@ MP4- og MOV-filer med læsbare tidsstempler kan gennemgås billede for billede m
 4. **Edit → Style** ændrer farve, tykkelse og synlighed. **Opacity** går fra 0 % (usynlig) til 100 % (helt dækkende). **Reset** gendanner det mellemtykke, rødorange spor med 70 % synlighed. **Fade** kan tone sporet ud efter landingen med valgfri ventetid og varighed.
 5. Se resultatet med **Done**. Vælg **Save video** og hold appen åben under afspilningen. Hele klippet eksporteres. **Share and save** åbner delearket på understøttede enheder. **Download file** henter en ny kopi. Lydknappen styrer kun forhåndsvisningen.
 
+### Zoom i videoen
+
+Spred to fingre i videofeltet for at zoome ind op til 6×. Udsnittet bliver stående, når du slipper, også under afspilning. Træk med én finger for at flytte udsnittet, og knib fingrene sammen for at zoome ud. Forstørrelsesglasset til højre for tidslinjen zoomer direkte til 2×. Tryk på **1×** samme sted for at se hele billedet igen. På computer kan du også bruge musehjulet over videoen.
+
+I **Edit** kan du stadig trække et punkt med én finger. Når du har zoomet ind, kan du flytte udsnittet ved at trække uden for punkterne. Et kort tryk placerer det valgte punkt. Den gemte video beholder hele billedet, og et nyt klip åbner ved 1×.
+
 ### Spor slaget igen
 
 Hvis den automatiske bane er forkert, skal du vælge **Edit → Path → Retrace**. Brug pilene til at finde træffet, tryk på bolden, og finjuster startpunktet med forstørrelsen. Tryk på **Track again** for at analysere videoen på ny fra det valgte punkt og tidspunkt. Farve, tykkelse, synlighed og udtoning bevares.
@@ -57,6 +63,7 @@ Eksport genkoder klippet med op til 30 billeder i sekundet og højst 1920 × 108
 | --- | --- |
 | `index.html`, `css/style.css` | Skærme, knapper og layout |
 | `js/app.js` | Import, afspiller, redigering og deling |
+| `js/viewer.js` | Zoom, panorering og fingerbevægelser i videofeltet |
 | `js/impact.js` | Registrering af slaglyd, startposition og sporing af bolden i luften |
 | `js/tracking.js` | Visuel sporing og læsning af videobilleder |
 | `js/video-info.js` | Metadata og billedtider for MP4 og MOV |
@@ -69,4 +76,4 @@ Eksport genkoder klippet med op til 30 billeder i sekundet og højst 1920 × 108
 
 ## Test
 
-Kør `node --test tests/trace.test.cjs` fra projektmappen med en nyere Node.js. Browsertesten `node tests/browser.cjs` kræver også Playwright og Chrome. De bruges kun under udvikling. Kontrollér også funktionerne i Safari på en fysisk iPhone før almindelig brug.
+Kør `node --test tests/trace.test.cjs` fra projektmappen med en nyere Node.js. Browsertestene `node tests/browser.cjs` og `node tests/zoom.cjs` kræver også Playwright og Chrome. De bruges kun under udvikling. Kontrollér også funktionerne i Safari på en fysisk iPhone før almindelig brug.

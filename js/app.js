@@ -2,6 +2,7 @@
   'use strict';
   const $=id=>document.getElementById(id);
   const video=$('video'),stage=$('stage'),layer=$('layer'),ctx=layer.getContext('2d');
+  const content=document.querySelector('main');
   const loupe=$('loupe'),zoom=loupe.getContext('2d'),curveHint=$('curveHint').textContent;
   const {clamp,anchors}=Trace;
   const modes=['home','preview','editor'];
@@ -49,6 +50,7 @@
   };
   $('help').onclick=()=>dialog('How to use Slagspor',
     'Choose a clip with one shot. Keep the club and ball visible around impact. Clear sound helps locate the swing. If the path becomes uncertain, the trace stops early.\n\n'+
+    'Pinch the video to zoom. Drag to pan, or tap 1× next to the timeline to reset. Zoom only changes the preview.\n\n'+
     'If the trace is wrong, choose Edit → Path → Retrace. If no trace appears, open Edit. Pause at impact, use the arrows to find the frame and tap the ball. Hold and drag to see a close-up.\n\n'+
     'Use Style to change colour, width and opacity. Moving a point creates a smooth curve through the three handles. End marks the last reliable position if tracking stopped early.\n\n'+
     'Save video creates a new copy. Keep the app open during export. Your original stays unchanged.');
@@ -56,22 +58,21 @@
   function layout(){
     if(!video.videoWidth)return;
     const ratio=video.videoWidth/video.videoHeight;
-    const main=getComputedStyle(document.querySelector('main'));
     const side=getComputedStyle($('workspace')).display==='grid';
-    const top=$('workspace').getBoundingClientRect().top+window.scrollY;
-    const height=window.innerHeight-top-parseFloat(main.paddingBottom)-2;
+    const height=content.clientHeight-2;
     const controls=mode==='exporting'?$('busy').offsetHeight+20:
       side?(mode==='editor'||mode==='manual'?$('controls').offsetHeight:0):$('panel').offsetHeight;
     stage.style.setProperty('--stage-width',Math.max(126,height-controls)*ratio+'px');
     stage.style.setProperty('--ratio',ratio);
+    view.render();
   }
   window.addEventListener('resize',layout);
   if(window.ResizeObserver){
     const observer=new ResizeObserver(layout);
-    observer.observe($('panel'));observer.observe($('busy'));
+    observer.observe(content);observer.observe($('panel'));observer.observe($('busy'));
   }
   function show(next){
-    endDrag();
+    view.stop();
     mode=next;
     for(const id of modes)visible(id,id===mode||(id==='editor'&&mode==='manual'));
     visible('manual',mode==='manual');
@@ -86,7 +87,7 @@
     visible('busy',['analysing','loading','exporting'].includes(mode));
     $('busy').classList.toggle('exporting',mode==='exporting');
     if(workspace){layout();paint()}
-    window.scrollTo(0,0);
+    content.scrollTop=0;
   }
   function progress(f){
     $('progress').value=clamp(f,0,1);
@@ -198,7 +199,7 @@
     $('speed').textContent=String(video.playbackRate)+'×';
   };
   function release(){
-    endDrag();
+    view.reset();
     job?.abort();job=null;
     video.pause();stopClock();video.removeAttribute('src');video.load();
     if(source)URL.revokeObjectURL(source);
@@ -441,52 +442,49 @@
     zoom.lineWidth=4;zoom.strokeStyle='#cefc55';zoom.stroke();
     zoom.restore();
   }
-  function endDrag(event){
-    if(!drag||(event?.pointerId!=null&&event.pointerId!==drag.id))return;
-    const id=drag.id;
+  function endDrag(undo=false){
+    if(!drag)return;
+    const {before}=drag;
     drag=null;loupe.hidden=true;loupe.classList.remove('left');
-    if(stage.hasPointerCapture(id))stage.releasePointerCapture(id);
+    if(undo){
+      manualPoint=before.manualPoint;model=before.model;handle=before.handle;
+      retraceNotice=before.retraceNotice;$('curveHint').textContent=before.hint;
+      select('points','handle',handle);paint();
+    }
   }
   function adjust(changes){
     Trace.adjust(model,handle,changes);
     if(retraceNotice){retraceNotice='';$('curveHint').textContent=curveHint}
     paint();
   }
-  function place(event){
+  function place(p){
+    if(!drag)return;
     const r=stage.getBoundingClientRect();
-    const xy={x:clamp((event.clientX-r.left+drag.dx)/r.width,0,1),
-      y:clamp((event.clientY-r.top+drag.dy)/r.height,0,1)};
+    const xy={x:clamp((p.x-r.left+drag.dx)/r.width,0,1),
+      y:clamp((p.y-r.top+drag.dy)/r.height,0,1)};
     if(mode==='manual'){manualPoint=xy;paint()}
     else adjust(Motion.restore(xy,pose));
   }
-  stage.addEventListener('pointerdown',event=>{
-    if(!event.isPrimary||event.button!==0||drag)return;
-    if(!stage.classList.contains('interactive')){if(mode!=='exporting')play();return}
-    event.preventDefault();
-    const r=stage.getBoundingClientRect(),x=event.clientX,y=event.clientY;
+  function hitTest({x,y},r){
     const points=mode==='manual'?(manualPoint?[manualPoint]:[]):anchors(model).map(p=>Motion.project(p,pose));
     const hits=points.map(p=>Math.hypot(x-r.left-p.x*r.width,y-r.top-p.y*r.height));
     const nearest=Math.min(...hits),index=hits.indexOf(nearest);
-    drag={id:event.pointerId,x,y,dx:0,dy:0,moved:nearest>22};
-    stage.setPointerCapture(event.pointerId);
-    if(drag.moved){place(event);return}
+    if(nearest>22)return null;
+    return {index,dx:r.left+points[index].x*r.width-x,dy:r.top+points[index].y*r.height-y};
+  }
+  function beginDrag(p,hit){
+    // Trace.adjust replaces the points array, so a shallow copy is enough
+    // to restore the previous path if this turns into a pinch.
+    const before={manualPoint,model:model&&{...model},handle,retraceNotice,hint:$('curveHint').textContent};
+    drag={before,dx:hit?.dx??0,dy:hit?.dy??0};
+    if(!hit){place(p);return}
     if(mode==='editor'){
-      handle=index;select('points','handle',handle);
+      handle=hit.index;select('points','handle',handle);
     }
-    // Grab anywhere within the touch target without snapping the point to
-    // the finger or changing the video's current frame.
-    drag.dx=r.left+points[index].x*r.width-x;
-    drag.dy=r.top+points[index].y*r.height-y;
     paint();
-  });
-  stage.addEventListener('pointermove',event=>{
-    if(drag?.id!==event.pointerId)return;
-    if(!drag.moved && Math.hypot(event.clientX-drag.x,event.clientY-drag.y)<2)return;
-    drag.moved=true;place(event);
-  });
-  for(const name of ['pointerup','pointercancel','lostpointercapture'])stage.addEventListener(name,endDrag);
-  window.addEventListener('blur',endDrag);
-  document.addEventListener('visibilitychange',endDrag);
+  }
+  const view=Viewer.create({viewer:$('viewer'),stage,button:$('viewZoom'),
+    enabled:()=>['preview','editor','manual'].includes(mode),play,hitTest,beginDrag,moveDrag:place,endDrag});
 
   // Editing is transactional. Cancelling restores all coordinates and settings.
   $('edit').onclick=()=>{
