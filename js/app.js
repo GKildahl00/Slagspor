@@ -15,6 +15,7 @@
     return Math.floor(ticks/(60*scale))+':'+String(Math.floor(ticks/scale)%60).padStart(2,'0')+'.'+String(ticks%scale).padStart(digits,'0');
   };
   const seconds=t=>Number(t).toFixed(1)+' s';
+  const pointNames=()=>['Start',model.rising?'Middle':'Apex',model.truncated?'End':'Landing'];
   const visible=(id,yes)=>$(id).hidden=!yes;
   const select=(group,attribute,value)=>{
     for(const button of $(group).querySelectorAll('button')){
@@ -47,9 +48,9 @@
     visible('details',true);
   };
   $('help').onclick=()=>dialog('How to use Slagspor',
-    'Choose a clip with one shot. Keep the ball visible before impact. Clear impact sound helps Slagspor find the shot.\n\n'+
+    'Choose a clip with one shot. Keep the club and ball visible around impact. Clear sound helps locate the swing. If the path becomes uncertain, the trace stops early.\n\n'+
     'If the trace is wrong, choose Edit → Path → Retrace. If no trace appears, open Edit. Pause at impact, use the arrows to find the frame and tap the ball. Hold and drag to see a close-up.\n\n'+
-    'In Edit, use Style to change the colour, width and opacity. Moving a point replaces the tracked shape with a smooth arc through Start, Apex and Landing. The estimated landing is a visual guide.\n\n'+
+    'Use Style to change colour, width and opacity. Moving a point creates a smooth curve through the three handles. End marks the last reliable position if tracking stopped early.\n\n'+
     'Save video creates a new copy. Keep the app open during export. Your original stays unchanged.');
 
   function layout(){
@@ -142,7 +143,7 @@
         'Pause at impact, then tap the ball. Hold and drag to zoom in.';
     }
     if(showHandles){
-      $('setTime').textContent='Set '+['start','apex','landing'][handle]+' at '+time(at);
+      $('setTime').textContent='Set '+pointNames()[handle].toLowerCase()+' at '+time(at);
     }
   }
   const rvfc=typeof video.requestVideoFrameCallback==='function';
@@ -227,6 +228,7 @@
   }
   async function openClip(file){
     release();
+    const example=!file;
     const task=job=new AbortController();
     busy('loading','Opening video…','Preparing the clip on your device.','Cancel');
     try{
@@ -259,16 +261,17 @@
       $('speed').textContent='1×';video.playbackRate=1;
       const scale=Math.min(1,1500/Math.max(video.videoWidth,video.videoHeight));
       layer.width=Math.round(video.videoWidth*scale);layer.height=Math.round(video.videoHeight*scale);
-      await analyse(null);
+      await analyse(null,example);
     }catch(e){
       if(task.signal.aborted)return;
       release();show('home');
       dialog('Cannot open this video','Choose a playable clip at least 0.25 seconds long. Try an MP4 file with H.264 video.');
     }
   }
-  function noTrace(){
+  function noTrace(reason){
     model=manualPoint=null;
-    notice='No ball flight found. Open Edit to set the start point.';
+    notice=(reason==='swing'?'Swing not confirmed.':reason==='path'?'Unclear ball flight.':'No ball flight found.')+
+      ' Open Edit to set the start point.';
     preview(false);
   }
   function cancelManual(){
@@ -287,7 +290,7 @@
   }
   $('retrace').onclick=chooseStart;
   $('manualCancel').onclick=cancelManual;
-  async function analyse(origin){
+  async function analyse(origin,example=false){
     video.pause();
     const task=job=new AbortController();
     busy('analysing',origin?'Tracing your shot…':'Finding impact…',
@@ -301,25 +304,37 @@
         progress(.04+.35*f);
         if(f>.08){
           $('busyTitle').textContent='Checking the shot…';
-          $('busyHint').textContent='Checking that the ball leaves its starting point.';
+          $('busyHint').textContent=origin?'Following the ball.':'Checking the club swing and ball flight.';
         }
       };
-      const impact=await Impact.scan(video,clip,task.signal,onScan,origin,details,camera);
+      const impact=example?null:await Impact.scan(video,clip,task.signal,onScan,origin,details,camera);
       if(task.signal.aborted)return;
       if(impact)cue=Math.max(0,impact.at-.04);
+      if(impact?.reason==='swing'){noTrace('swing');return}
       match=impact?.result;
       if(!match){
         $('busyTitle').textContent='Looking for ball flight…';
         $('busyHint').textContent='Checking movement against the background.';
-        const windows=origin?null:Impact.visualWindows();
+        const windows=origin||example?null:Impact.visualWindows();
         const report=f=>progress(.39+(origin ? .30 : .21)*f);
-        match=await Tracking.analyse(video,origin,task.signal,report,details.times,camera,windows?.observe);
+        const candidate=await Tracking.analyse(video,origin,task.signal,report,details.times,camera,windows?.observe);
+        if(task.signal.aborted)return;
+        // The bundled animation shows only a ball. A user clip always
+        // needs a visible swing unless the user has set the tee manually.
+        if(candidate&&!origin&&!example){
+          cue=candidate.start.t;
+          const confirmed=await Impact.visualSwing(video,candidate.start,details.times,task.signal);
+          if(task.signal.aborted)return;
+          if(!confirmed){noTrace('swing');return}
+        }
+        match=candidate;
         if(match&&!origin)match.referenceTime=match.start.t;
         if(!match&&windows&&!task.signal.aborted){
           const retry=await Impact.scan(video,clip,task.signal,f=>progress(.60+.09*f),null,details,camera,windows.times());
           if(retry&&!task.signal.aborted){
             match=retry.result;
-            if(match||!impact)cue=Math.max(0,retry.at-.04);
+            if(match||!impact||retry.reason)cue=Math.max(0,retry.at-.04);
+            if(retry.reason==='swing'){noTrace('swing');return}
           }
         }
       }
@@ -334,16 +349,16 @@
     catch{ /* Keep the detected flight if camera tracking is unavailable. */ }
     if(task.signal.aborted)return;
     if(match){
-      const {start,observed,landed,flight,referenceTime}=match;
+      const {start,observed,referenceTime}=match;
       const first=referenceTime==null?start:Motion.restore(start,Motion.at(motion,referenceTime));
       const points=observed.map(p=>Motion.restore(p,Motion.at(motion,p.t)));
-      finishTrace(first,points,landed,flight,motion);
-    }else finishTrace(origin,[],false,null,motion);
+      finishTrace(first,{...match,observed:points},motion,!!origin);
+    }else finishTrace(origin,null,motion);
   }
   $('skip').onclick=()=>{
     job?.abort();
     if(mode==='analysing'&&model)cancelManual();
-    else if(mode==='analysing'&&manualPoint)finishTrace(manualPoint,[],false);
+    else if(mode==='analysing'&&manualPoint)finishTrace(manualPoint);
     else if(mode==='loading'||mode==='analysing'){release();show('home')}
   };
   $('mark').onclick=()=>{
@@ -353,19 +368,24 @@
     manualPoint.t=video.currentTime;
     analyse(manualPoint);
   };
-  function finishTrace(origin,observed,landed,flight,motion=[]){
+  function finishTrace(origin,match,motion=[],userStart=true){
     const previous=model;
-    model=Trace.create(origin,video.duration,observed,landed,flight);
+    const checked=match?Trace.checked(origin,video.duration,match.observed,match.landed,match.flight,
+      video.videoWidth/video.videoHeight,match.truncated):null;
+    if(!checked&&!userStart){cue=Math.max(0,origin.t-.04);noTrace('path');return}
+    model=checked??Trace.create(origin,video.duration);
     model.motion=motion;
-    const result=model.landed?'Tracked to landing.':
-      observed.length?'Landing estimated. Adjust it in Edit.':
+    const result=model.truncated?'Trace stopped at the last reliable point.':
+      model.landed?'Tracked to landing.':
+      checked?'Landing estimated. Adjust it in Edit.':
       'Suggested arc from your start point. Adjust the apex and landing in Edit.';
     manualPoint=null;video.playbackRate=1;$('speed').textContent='1×';
     if(previous){
       // Keep style choices, but use only the new flight and camera samples.
       for(const field of Object.keys(Trace.defaults))model[field]=previous[field];
       retraceNotice=result;
-      $('curveHint').textContent=!observed.length?'Ball not found. Suggested arc only. Cancel to restore the original.':
+      $('curveHint').textContent=!checked?'Ball not found. Suggested arc only. Cancel to restore the original.':
+        model.truncated?result:
         model.landed?'Tracked to landing. Press play to review.':'Ball tracked. Landing estimated. Press play to review.';
       show('editor');switchTab('curve');
       return;
@@ -490,7 +510,12 @@
     tab=key;video.pause();
     select('tabs','tab',key);
     for(const name of ['curve','style','after'])visible(name,name===key);
-    if(tab==='curve')pick(0);
+    if(tab==='curve'){
+      const names=pointNames();
+      Array.from($('points').children).forEach((el,i)=>el.textContent=names[i]);
+      if(model.truncated)$('curveHint').textContent='Trace stopped early. Drag End to adjust it or use Retrace to start again.';
+      pick(0);
+    }
     else {settings();setTime(anchors(model)[2].t)}
   }
   function bind(group,key,fn){
@@ -504,7 +529,7 @@
   $('setTime').onclick=()=>{
     const p=anchors(model),t=video.currentTime;
     if((handle>0&&t-p[handle-1].t<.015)||(handle<2&&p[handle+1].t-t<.015)){
-      dialog('Choose another time','Start must come before the apex and landing must follow it. Adjust the other times first.');return;
+      dialog('Choose another time','Keep the three points in time order. Adjust the other times first.');return;
     }
     adjust({t});
   };

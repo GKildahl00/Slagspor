@@ -15,6 +15,11 @@ const Impact=(()=>{
       for(let j=i-22;j<i-2;j++)noise+=scores[j];
       const ratio=e/(noise/20+.0001);
       if(ratio<4)continue;
+      // Check decay separately, keeping the real background level for
+      // subsequent peaks (including the end of a sustained tone).
+      let later=0;
+      for(let j=5;j<10;j++)later+=scores[i+j]||0;
+      if(later>2*e)continue;
       peaks.push({t:i/100,score:e*Math.min(4,Math.log2(ratio)/2)});
     }
     const times=[];
@@ -24,6 +29,33 @@ const Impact=(()=>{
     }
     return times;
   }
+  // Two band-pass filters at a fixed 24 kHz. A sharp impact typically
+  // excites both bands at once. Wind, a low thump or a sustained tone
+  // should not outrank a short, quieter strike. Analyse 10 ms at a time.
+  function impactScores(samples){
+    function band(centre,width){
+      const angle=2*Math.PI*centre/24000;
+      const alpha=Math.sin(angle)*width/(2*centre);
+      const gain=alpha/(1+alpha),a=2*Math.cos(angle)/(1+alpha),b=(1-alpha)/(1+alpha);
+      let prev=0,older=0;
+      return diff=>{
+        const out=gain*diff+a*prev-b*older;
+        older=prev;prev=out;
+        return out;
+      };
+    }
+    const mid=band(2300,2100),high=band(6000,3400),scores=[];
+    for(let j=0;j+240<=samples.length;j+=240){
+      let m=0,h=0,total=0;
+      for(let i=j;i<j+240;i++){
+        const v=samples[i],diff=v-(i<2?0:samples[i-2]);
+        m+=mid(diff)**2;h+=high(diff)**2;total+=v*v;
+      }
+      const energy=Math.min(total,Math.sqrt(m*h));
+      scores.push(energy*Math.min(1,5*energy/(total+1e-8)));
+    }
+    return scores;
+  }
   async function strikes(file,duration,signal){
     if(!file||file.size>96e6||duration>60||!window.OfflineAudioContext)return [];
     try{
@@ -31,15 +63,8 @@ const Impact=(()=>{
       const data=await file.arrayBuffer();check(signal);
       const audio=await ctx.decodeAudioData(data);
       check(signal);
-      const samples=audio.getChannelData(0),scores=[];
       if(Math.abs(audio.duration-duration)>.5)return [];
-      let prev=0;
-      for(let j=0;j+240<samples.length;j+=240){
-        let energy=0;
-        for(let i=j;i<j+240;i++){energy+=(samples[i]-prev)**2;prev=samples[i]}
-        scores.push(energy);
-      }
-      return strikeTimes(scores,duration);
+      return strikeTimes(impactScores(audio.getChannelData(0)),duration);
     }catch{check(signal);return []}
   }
 
@@ -128,6 +153,91 @@ const Impact=(()=>{
       remaining=Math.max(remaining,mean(later,k+dy*w+dx));
     }
     return before-remaining>=12;
+  }
+
+  // Look for a moving shaft, on either side of the ball. A shaft is
+  // narrow, with contrast on BOTH sides over many rows. Compare each
+  // row to the same part of the background before the downswing.
+  function shaft(current,reference,origin,w,h){
+    const inverse=motion.between(current.pose,reference.pose);
+    const tee=motion.project(origin,current.pose),size=Math.max(w,h);
+    const gap=Math.max(3,Math.round(size*.005)),step=Math.max(1,Math.round(size*.003));
+    const cx=Math.round(tee.x*w),cy=Math.round(tee.y*h);
+    const rows=[],left=Math.max(gap,cx-Math.ceil(size*.22)),right=Math.min(w-gap,cx+Math.ceil(size*.22));
+    if(right<=left)return null;
+    for(let d=Math.round(size*.023);d<size*.157;d+=step){
+      const y=cy-d;
+      if(y<gap||y>=h-gap)continue;
+      const mask=new Uint8Array(right-left),g=current.g,b=reference.g;
+      for(let x=left;x<right;x++){
+        const i=y*w+x,value=g[i],dl=value-g[i-gap],dr=value-g[i+gap];
+        if(dl*dr<=0||Math.min(Math.abs(dl),Math.abs(dr))<12)continue;
+        const j=indexAt(x,y,w,h,inverse,gap);
+        if(j<0)continue;
+        const sign=Math.sign(dl);
+        if(sign*(value-b[j])<12)continue;
+        const prior=b[j]-(b[j-gap]+b[j+gap])/2;
+        if(sign*((dl+dr)/2-prior)<12)continue;
+        mask[x-left]=sign>0?1:2;
+      }
+      rows.push({d,mask});
+    }
+    // Vote for straight segments that point towards the hitting area.
+    // The projected end can be short of the ball between video frames.
+    const radius=Math.max(1,Math.round(size*.0016));
+    let best=null;
+    for(let angle=-32;angle<=32;angle++){
+      const slope=angle*.04;
+      for(let offset=-.09;offset<=.09;offset+=.002){
+        let hits=0,light=0,dark=0,first,last;
+        for(const {d,mask} of rows){
+          const x=Math.round(cx-left+offset*size+slope*d);
+          let found=0;
+          for(let j=x-radius;j<=x+radius;j++)found|=mask[j];
+          if(!found)continue;
+          first??=d;last=d;hits++;
+          if(found&1)light++;
+          if(found&2)dark++;
+        }
+        if(hits>=16&&hits>(best?.hits??0)&&last-first>=.065*size&&Math.max(light,dark)>=hits*.65)
+          best={offset,slope,hits};
+      }
+    }
+    return best;
+  }
+
+  function swingPair(a,b){
+    // The club passes close to the tee, then changes its projected
+    // position or angle. Reject a static pole or two unrelated edges.
+    if(a.slope*b.slope<0||Math.abs(a.offset)>.052||Math.max(a.hits,b.hits)<25)return false;
+    const delta=d=>Math.abs(a.offset-b.offset+(a.slope-b.slope)*d);
+    return Math.max(delta(.025),delta(.12))>.010&&delta(.10)<.12;
+  }
+
+  async function swing(source,at,origin,reference){
+    const {w,h,frame}=source;
+    const before=[];
+    let last=-Infinity;
+    for(const dt of [-.032,-.010,-.002,.010,.023,.046,.065]){
+      const current=await frame(at+dt,null,false);
+      if(current.t<=last+.0001)continue;
+      last=current.t;
+      const line=shaft(current,reference,origin,w,h);
+      if(!line)continue;
+      if(current.t<at)before.push(line);
+      else if(before.some(a=>swingPair(a,line)))return true;
+    }
+    return false;
+  }
+
+  // The low-resolution tracker returns a tee in the last frame before
+  // launch. Check the original frames without changing its camera track.
+  async function visualSwing(video,start,times,signal){
+    const source=reader(video,signal,times,motion.create(video));
+    await source.frame(start.t);
+    const reference=await source.frame(start.t-.13,null,false);
+    // The last still frame is evidence of the downswing, not the follow-through.
+    return swing(source,start.t+.008,start,reference);
   }
 
   // A peak pixel is often on the edge of a blurred ball. Locate its centre
@@ -275,6 +385,11 @@ const Impact=(()=>{
               const a=measurements[i-1],p=measurements[i],b=measurements[i+1];
               const expected=a.x+(b.x-a.x)*(p.y-a.y)/(b.y-a.y);
               score-=Math.min(1,Math.abs(p.x-expected)*150);
+              // A fast divot can have similar contrast and heading. Reward
+              // candidates that also keep a smooth speed between frames.
+              const u=(p.t-a.t)/(b.t-a.t)*(b.t-contact+k)/(p.t-contact+k);
+              const error=Math.abs(p.y-a.y-u*(b.y-a.y));
+              score-=Math.min(1.5,Math.max(0,error-.002)*140);
             }
             if(!best||score>best.score)best={score,measurements,contact,direction,height,k};
           }
@@ -319,7 +434,8 @@ const Impact=(()=>{
   // Once a launch is confirmed the ball may only be one or two pixels
   // across. Search a small area around its predicted position. A line
   // (e.g. the shaft of a club) lacks contrast on a complete ring.
-  function nearby(g,area,background,w,h,pred,radius){
+  function nearby(g,area,background,w,h,pred,radius,pose){
+    const inverse=motion.between(pose,motion.identity);
     const stride=area.width,r=Math.max(2,Math.round(Math.max(w,h)*.0025));
     const ring=[r,-r,r*stride,-r*stride,r*stride+r,r*stride-r,-r*stride+r,-r*stride-r];
     let best=null,score=0;
@@ -328,7 +444,9 @@ const Impact=(()=>{
       if(u<r||u>=w-r||v<r||v>=h-r)continue;
       const distance=Math.hypot(u+.5-pred.x,v+.5-pred.y)/radius;
       if(distance>1)continue;
-      const i=y*stride+x,delta=g[i]-background[v*w+u],sign=Math.sign(delta);
+      const j=indexAt(u,v,w,h,inverse,0);
+      if(j<0)continue;
+      const i=y*stride+x,delta=g[i]-background[j],sign=Math.sign(delta);
       if(Math.abs(delta)<11)continue;
       let sum=0,min=255,max=0;
       for(const d of ring){
@@ -346,7 +464,7 @@ const Impact=(()=>{
     return best;
   }
 
-  async function follow(result,reader,background,duration,signal,progress){
+  async function follow(result,reader,background,duration,signal,progress,poses){
     const {w,h,frame}=reader,{observed,start,flight}=result;
     const count=observed.length,first=observed.at(-1).t;
     if(first-start.t<.26)return;
@@ -361,18 +479,20 @@ const Impact=(()=>{
       let i=observed.length-2;
       while(i>0&&last.t-observed[i].t<.10)i--;
       const before=observed[i],base=start.t-flight.k;
-      const predict=t=>{
+      const predict=(t,pose)=>{
         const factor=(t-last.t)/(last.t-before.t)*(before.t-base)/(t-base);
-        return {x:w*(last.x+factor*(last.x-before.x)),y:h*(last.y+factor*(last.y-before.y))};
+        const p=motion.project({x:last.x+factor*(last.x-before.x),y:last.y+factor*(last.y-before.y)},pose);
+        return {x:w*p.x,y:h*p.y};
       };
-      const target=predict(time),pad=Math.ceil(size*.024);
+      const target=predict(time,poses.get(last.t)),pad=Math.ceil(size*.032);
       const area={x:Math.round(target.x)-pad,y:Math.round(target.y)-pad,width:2*pad,height:2*pad};
-      const {g,t}=await frame(time,area);
+      const {g,t,pose}=await frame(time,area);
       if(t<=last.t+.001)continue;
-      const pred=predict(t),step=Math.hypot(pred.x-w*last.x,pred.y-h*last.y);
+      const pred=predict(t,pose),prior=motion.project(last,pose);
+      const step=Math.hypot(pred.x-w*prior.x,pred.y-h*prior.y);
       const radius=Math.min(.014*size,.004*size+.3*step+misses*2);
-      const p=nearby(g,area,background,w,h,pred,radius);
-      if(p){observed.push({...p,t});misses=0}
+      const p=nearby(g,area,background,w,h,pred,radius,pose);
+      if(p){observed.push(motion.restore({...p,t},pose));poses.set(t,pose);misses=0}
       else misses++;
       progress(.65+.34*Math.sqrt((time-first)/(until-first)));
     }
@@ -393,7 +513,7 @@ const Impact=(()=>{
   async function checkLaunch(source,at,video,signal,progress,manual,details,visual){
     const {w,h,frame}=source;
     progress(.08);
-    const {g:b}=await frame(at-.10);
+    const reference=await frame(at-.10),b=reference.g;
     let origin=manual;
     if(!manual){
       const a=await frame(at-.24,null,false),after=await frame(at+.103,null,false);
@@ -424,11 +544,14 @@ const Impact=(()=>{
     }
     const result=fit(origin,at,slice,manual,visual);
     if(!result||(!manual&&!continuousLaunch(result,slice)))return null;
+    // With only a visual cue the fit can start at the last still frame.
+    const contact=result.start.t+(visual?Math.min(.008,(result.observed[0].t-result.start.t)/2):0);
+    if(!manual&&!await swing(source,contact,origin,reference))return {at:result.start.t,reason:'swing'};
     // Fit on the stationary course. The rest of the tracker expects the
     // measured coordinates in the actual frame, including camera motion.
     const poses=new Map(slice.map(f=>[f.t,f.pose]));
+    await follow(result,source,b,video.duration,signal,progress,poses);
     result.observed=result.observed.map(p=>motion.project(p,poses.get(p.t)));
-    await follow(result,source,b,video.duration,signal,progress);
     return {at,origin,result};
   }
 
@@ -466,16 +589,18 @@ const Impact=(()=>{
     const cues=windows??(manual?[manual.t]:await strikes(file,video.duration,signal));
     if(!cues.length)return null;
     const source=reader(video,signal,details.times,camera);
+    let rejected;
     for(let i=0;i<cues.length;i++){
       check(signal);
       if(!manual)camera?.reset();
       const report=f=>progress((i+f)/cues.length);
       const found=await checkLaunch(source,cues[i],video,signal,report,manual,details,!!windows);
-      if(found){progress(1);return found}
+      if(found?.result){progress(1);return found}
+      if(found)rejected??=found;
     }
     if(!manual)camera?.reset();
-    return {at:cues[0]};
+    return rejected??{at:cues[0]};
   }
-  return {scan,strikeTimes,fit,visualWindows,origins,departed,continuousLaunch};
+  return {scan,strikeTimes,impactScores,fit,visualWindows,visualSwing,shaft,swingPair,origins,departed,continuousLaunch};
 })();
 if(typeof module!=='undefined')module.exports=Impact;

@@ -2,6 +2,7 @@
 // Only keep coordinates and two small images. No upload or model download.
 const Tracking=(()=>{
   const motion=typeof module==='undefined'?Motion:require('./motion.js');
+  const trace=typeof module==='undefined'?Trace:require('./trace.js');
   function seek(video,time,signal){
     if(signal?.aborted) return Promise.reject(signal.reason);
     if(Math.abs(video.currentTime-time)<.0001 && !video.seeking && video.readyState>=2) return Promise.resolve();
@@ -68,7 +69,7 @@ const Tracking=(()=>{
   }
 
   const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-  function follow(frames,origin,index) {
+  function follow(frames,origin,index,aspect) {
     let path=[origin],miss=0,stationary=0,landed=false;
     for(let i=index;i<frames.length;i++){
       const prev=path.at(-1), before=path.length>1 ? path[Math.max(0,path.length-4)] : null;
@@ -100,23 +101,19 @@ const Tracking=(()=>{
       path.push({...best,t});
       if(stationary>=3){path.splice(-stationary);landed=true;break}
     }
-    const rise=origin.y-Math.min(...path.map(p=>p.y));
-    if(path.length<5 || rise<.062) return null;
-    // A continuous trajectory, not unrelated white patches.
+    // Rank only the reliable part and never reintroduce a rejected tail
+    // as an estimated landing after alignment.
+    const count=trace.validPrefix(path,null,aspect);
+    const rise=origin.y-Math.min(...path.slice(0,count).map(p=>p.y));
+    if(count<5 || rise<.062) return null;
     let length=0;
-    for(let i=1;i<path.length;i++)length+=dist(path[i],path[i-1]);
+    for(let i=1;i<count;i++)length+=dist(path[i],path[i-1]);
     if(length>rise*2.9+.08 || path[3].y>origin.y-.012)return null;
-    let down=false,lastX=origin.x,vertical=0;
-    for(let j=1;j<path.length;j++){
-      const p=path[j],q=path[j-1];
-      if(p.y>q.y+.006)down=true;
-      if(down&&p.y<q.y-.008)return null;
-      vertical+=Math.abs(p.y-q.y);
-      if(j>=4&&Math.abs(p.x-lastX)>.075&&Math.abs(p.y-q.y)<.012)return null;
-      lastX=p.x;
-    }
+    let vertical=0;
+    for(let j=1;j<count;j++)vertical+=Math.abs(path[j].y-path[j-1].y);
     if(length>vertical*1.65+.045)return null;
-    return {start:path[0],observed:path.slice(1),landed,score:rise+path.length*.005};
+    return {start:path[0],observed:path.slice(1,count),truncated:count<path.length,
+      landed:landed&&count===path.length,score:rise+count*.005};
   }
 
   // A ball must sit on the same spot for several frames and stay gone
@@ -137,11 +134,11 @@ const Tracking=(()=>{
     return absent>=.15;
   }
 
-  function detect(frames,manual){
+  function detect(frames,manual,aspect=1){
     let winner=null;
     if(manual){
       const near=frames[0].balls.filter(b=>dist(b,manual)<.045).sort((a,b)=>dist(a,manual)-dist(b,manual))[0];
-      return follow(frames,{...manual,d:near?.d||7},1);
+      return follow(frames,{...manual,d:near?.d||7},1,aspect);
     }
     const stable=frames.map(f=>({t:f.t,balls:f.balls.map(b=>motion.restore(b,f.pose))}));
     for(let i=4;i<stable.length;i++){
@@ -150,7 +147,7 @@ const Tracking=(()=>{
         const screen=motion.project(b,frames[i-1].pose);
         if(screen.y<.53||b.d<3||screen.x<.04||screen.x>.96)continue;
         if(after.balls.some(p=>dist(p,b)<.008)||!leavesTee(stable,i,b))continue;
-        const result=follow(stable,{...b,t:before.t},i);
+        const result=follow(stable,{...b,t:before.t},i,aspect);
         if(!result||result.observed[0].t-before.t>.12)continue;
         const rising=result.observed.filter(p=>p.t-before.t<=.23&&p.y<b.y-.012);
         if(rising.length<3||b.y-rising.at(-1).y<.045)continue;
@@ -190,7 +187,7 @@ const Tracking=(()=>{
       progress(Math.max((t-from)/(until-from),(performance.now()-began)/14000));
       if(performance.now()-began>14000)break;
     }
-    return frames.length>4 ? detect(frames,manual) : null;
+    return frames.length>4 ? detect(frames,manual,w/h) : null;
   }
   return {analyse,seek,frameTime,detect,spots};
 })();

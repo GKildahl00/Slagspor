@@ -244,3 +244,111 @@ test('Korte klip holder alle tidsmarkører inden for filmen',()=>{
   const m=Trace.create(start,.99,[{t:.85,x:.26,y:.78},{t:.98,x:.28,y:.70}]);
   assert.ok(m.points.every((p,i)=>p.t<=.99&&(!i||p.t>m.points[i-1].t)));
 });
+
+test('Et kort træf i begge frekvensbånd prioriteres over dyb lyd og en vedvarende tone',()=>{
+  const samples=new Float32Array(24000*5);
+  for(let i=0;i<samples.length;i++){
+    const t=i/24000,tone=f=>Math.sin(2*Math.PI*f*t);
+    if(t>=1&&t<1.2)samples[i]=.42*tone(180);
+    if(t>=2&&t<2.6)samples[i]=.7*tone(1800);
+    if(t>=3&&t<3.015)samples[i]=.055*(tone(2300)+tone(5800));
+  }
+  assert.deepEqual(Impact.strikeTimes(Impact.impactScores(samples),5),[3]);
+  assert.deepEqual(Impact.strikeTimes(Impact.impactScores(samples.fill(0)),5),[]);
+});
+
+test('Et smalt skaft passerer bolden fra begge sider, mens et kameraryk ikke tæller',()=>{
+  const w=360,h=640,origin={x:.5,y:.78};
+  function image(side,offset,slope,shift=0,width=1){
+    const g=new Uint8Array(w*h).fill(100);
+    for(let d=0;d<110;d++){
+      const x=Math.round(w*origin.x+side*(offset+d*slope)+shift);
+      const i=(Math.round(h*origin.y)-d)*w+x;
+      g.fill(195,i-width,i+width+1);
+    }
+    return {g,pose:{...Motion.identity,e:shift/w}};
+  }
+  const empty={g:new Uint8Array(w*h).fill(100),pose:Motion.identity};
+  const shaft=(a,b=empty)=>Impact.shaft(a,b,origin,w,h);
+  for(const side of [-1,1]){
+    const frame=image(side,15,.44);
+    const a=shaft(frame),b=shaft(image(side,-5,.68,8));
+    assert.ok(a&&b&&Impact.swingPair(a,b));
+    assert.equal(Impact.swingPair(a,a),false);
+    assert.equal(shaft(image(side,15,.44,8),frame),null);
+    assert.equal(shaft(image(side,15,.44,0,10)),null);
+  }
+  assert.equal(shaft(empty),null);
+});
+
+test('Et tidligt knæk afviser starten, og et sent knæk stopper præcis ved sidste sikre måling',()=>{
+  const flight={height:.6,slope:.18,k:.09};
+  const observed=Array.from({length:10},(_,i)=>{
+    const dt=(i+1)*.05,rise=flight.height*dt/(dt+flight.k);
+    return {t:start.t+dt,x:start.x+flight.slope*rise,y:start.y-rise};
+  });
+  const kink=i=>observed.map((p,j)=>j===i?{...p,x:p.x+.09}:p);
+  assert.equal(Trace.checked(start,6,kink(2),false,flight),null);
+  const m=Trace.checked(start,6,kink(7),false,flight);
+  assert.ok(m.truncated&&m.rising&&!m.landed);
+  assert.equal(m.measured,7);
+  assert.deepEqual(m.points,[start,...observed.slice(0,7)]);
+  assert.deepEqual(Trace.position(m,6),observed[6]);
+  const tip=Trace.centreline(m,6,720,1280).at(-1);
+  assert.equal(tip.x,observed[6].x*720);
+  assert.equal(tip.y,observed[6].y*1280);
+  const handles=Trace.anchors(m);
+  assert.ok(handles[0].t<handles[1].t&&handles[1].t<handles[2].t);
+  Trace.adjust(m,2,{x:.38,t:3});
+  assert.equal(Trace.position(m,6).x,.38);
+  assert.equal(Trace.position(m,handles[1].t).y,handles[1].y);
+  const regular=Trace.checked(start,6,observed,false,flight);
+  assert.ok(!regular.truncated&&regular.measured===observed.length);
+  const stopped=Trace.checked(start,6,observed,false,flight,1,true);
+  assert.ok(stopped.truncated&&!stopped.landed);
+  assert.deepEqual(stopped.points.at(-1),observed.at(-1));
+  // The clip ends too soon for a credible landing, even with a good launch.
+  const short=Trace.checked(start,1.39,observed,false,flight);
+  assert.ok(short.truncated);
+  assert.deepEqual(short.points.at(-1),observed.at(-1));
+});
+
+test('En jævn nedstigning accepteres, men en ny opstigning eller zigzag klippes fra',()=>{
+  const observed=Array.from({length:20},(_,i)=>{
+    const u=(i+1)/20;
+    return {x:start.x+.24*u,y:start.y-1.6*u+1.35*u*u,t:start.t+2*u};
+  });
+  const good=Trace.checked(start,6,observed,true);
+  assert.ok(good.landed&&!good.truncated);
+  const last=observed.at(-1);
+  const second=[...observed,{...last,y:last.y-.04,t:last.t+.1}];
+  const cut=Trace.checked(start,6,second,true);
+  assert.ok(cut.truncated&&!cut.landed&&!cut.rising);
+  assert.deepEqual(Trace.anchors(cut)[2],last);
+  assert.deepEqual(Trace.anchors(cut)[1],Trace.anchors(good)[1]);
+  const zigzag=observed.map((p,i)=>i<11?p:{...p,x:observed[10].x+(i%2?.04:-.04)});
+  assert.equal(Trace.checked(start,6,zigzag,true).measured,11);
+});
+
+test('Jævn flyvehastighed vinder over et lysere objekt med samme type stigning',()=>{
+  const samples=Array.from({length:14},(_,i)=>{
+    const dt=.02+i/30,ball=.58*dt/(dt+.09);
+    const other=.64*dt/(dt+.108)+(i%2?.004:-.004);
+    return {t:start.t+dt,points:[
+      {x:start.x-.12*other,y:start.y-other,q:180},
+      {x:start.x+.12*ball,y:start.y-ball,q:42}
+    ]};
+  });
+  const result=Impact.fit(start,start.t,samples,false);
+  assert.ok(result.observed.every(p=>p.x>start.x));
+  assert.equal(result.observed.length,samples.length);
+});
+
+test('Kurvekontrollen tillader et langt sideskift, men afviser endnu en vending',()=>{
+  const path=Array.from({length:61},(_,i)=>{
+    const u=i/60;
+    return {x:start.x+.05*Math.sin(2*Math.PI*u),y:start.y-1.6*u+1.35*u*u,t:start.t+4*u};
+  });
+  const count=Trace.validPrefix(path);
+  assert.ok(count>45&&count<path.length);
+});

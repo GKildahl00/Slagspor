@@ -141,6 +141,19 @@ const app=pathToFileURL(path.resolve(__dirname,'../index.html')).href;
     assert.ok(blue[0]<50&&blue[1]>300&&blue[1]<blue[2]&&blue[2]<blue[3]&&blue[4]<100);
     await click('close');await click('back');await click('action');
 
+    // The animation has a clear ball flight but no club. Importing it as
+    // a file must trigger the same swing check as any other silent clip.
+    const example=await page.evaluate(()=>window.slagsporDemo.split(',')[1]);
+    await page.setInputFiles('#file',{name:'Slagspor example.mp4',mimeType:'video/mp4',
+      buffer:Buffer.from(example,'base64')});
+    await shown('preview');
+    assert.match(await page.innerText('#status'),/Swing not confirmed.*set the start point/);
+    assert.ok(await page.locator('#save').isHidden());
+    await click('edit');await shown('manual');await ready();
+    assert.ok(await page.locator('#mark').isDisabled());
+    await click('manualCancel');await click('back');await click('action');
+    console.log('Missing swing prompts for a start point even with a visible flight.');
+
     // Generate a short, portrait MP4 with a test tone, no ball and no camera.
     const file=await page.evaluate(async()=>{
       const c=document.createElement('canvas');c.width=360;c.height=640;

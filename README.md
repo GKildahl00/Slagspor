@@ -16,7 +16,7 @@ MP4- og MOV-filer med læsbare tidsstempler kan gennemgås billede for billede m
 
 ## Tegn og rediger
 
-1. Analysen starter automatisk. Slagspor bruger korte lyde til at finde mulige træftidspunkter og kontrollerer dem i videoen. Uden et tydeligt lydsignal forsøger appen billedanalyse alene. Forhåndsvisningen starter kort før træffet. Du kan vælge **Save video** med det samme, hvis du er tilfreds.
+1. Analysen starter automatisk. Slagspor bruger korte lyde til at finde mulige træftidspunkter. Uden et tydeligt lydsignal forsøger appen billedanalyse alene. I begge tilfælde skal appen kunne se et sving ved bolden og bekræfte boldens flugt. Forhåndsvisningen starter kort før træffet. Du kan vælge **Save video** med det samme, hvis du er tilfreds.
 2. Hvis appen ikke finder en bane, vælg **Edit**, sæt klippet på pause ved træffet, og tryk på bolden. Vælg **Draw trace** for at prøve igen fra det valgte punkt. **Use suggested arc** springer resten af denne analyse over.
 3. I **Edit → Path** kan du vælge **Start**, **Apex** eller **Landing** og flytte punktet. Hold fingeren på punktet for at se et udsnit af videoen forstørret 4 gange. Sigt med krydset i udsnittet. Ved første manuelle rettelse erstattes den målte form af en glat kurve gennem de tre punkter. Flyt afspilningshovedet og vælg **Set … at …** for at justere tiden.
 4. **Edit → Style** ændrer farve, tykkelse og synlighed. **Opacity** går fra 0 % (usynlig) til 100 % (helt dækkende). **Reset** gendanner det mellemtykke, rødorange spor med 70 % synlighed. **Fade** kan tone sporet ud efter landingen med valgfri ventetid og varighed.
@@ -30,9 +30,13 @@ Tryk på afspilning for at kontrollere resultatet. Hvis bolden ikke kan følges,
 
 ### Præcision og eksport
 
-Lad bolden være synlig i mindst et halvt sekund før træffet. Slagspor sammenligner boldens placering med baggrunden før og efter slaget. Appen leder efter en bold i ro, der forlader startstedet og kan følges opad på flere billeder. Hvis køllen kort dækker bolden under et prøvesving, kontrollerer appen, om bolden stadig ligger der bagefter. En utydelig start kan kræve, at du vælger startpunktet under **Edit**.
+Hold kølleskaftet i billedet og lad bolden være synlig i mindst et halvt sekund før træffet. Slagspor ser efter en smal linje, der bevæger sig tæt ved bolden omkring træffet. Et sløret eller skjult skaft kan give beskeden **Swing not confirmed**. Vælg **Edit**, og sæt selv startpunktet. Det indbyggede animerede eksempel viser kun en bold og er undtaget fra svingkontrollen.
 
-Spidsen følger boldens målte positioner. Slagspor udglatter små udsving i stregen bag bolden. Når bolden forsvinder, er resten af flugten og landingen skøn. Standardforslaget bruger op til 4,2 sekunders flyvetid.
+Lydanalysen leder efter korte, samtidige udsving i to brede frekvensbånd omkring 2,3 og 6 kHz. Et klik kan ligne et træf. Appen kontrollerer derfor også, at en bold i ro forlader startstedet og kan følges opad på flere billeder. Hvis køllen kort dækker bolden under et prøvesving, kontrollerer appen, om bolden stadig ligger der bagefter.
+
+Spidsen følger boldens målte positioner. Slagspor udglatter små udsving i stregen bag bolden. Appen tjekker retning og hastighed i både målingerne og den foreslåede fortsættelse. Ved et usandsynligt knæk lige efter træffet beder den dig vælge startpunktet. Ved senere knæk stopper sporet ved den sidste troværdige position. Under **Edit → Path** hedder slutpunktet så **End**. Hvis bolden stadig var på vej op, hedder det midterste punkt **Middle**. Udtoningen regnes fra sporets slutpunkt.
+
+Hvis bolden forsvinder, og kurven fortsat ser sandsynlig ud, viser appen et skøn over resten af flugten og landingen. **Landing estimated** angiver et skøn med op til 4,2 sekunders flyvetid i standardforslaget.
 
 Ved håndholdte optagelser bruger Slagspor genkendelige detaljer i baggrunden til at korrigere for små kamerabevægelser i afspilleren, under redigering og i den gemte video. Store panoreringer, kraftig zoom eller en utydelig baggrund kan få sporet til at forskyde sig. Selve videobilledet beskæres ikke.
 

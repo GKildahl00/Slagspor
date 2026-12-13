@@ -69,6 +69,94 @@ const Trace = (() => {
     return [p[0],p[model.peak],p.at(-1)];
   }
 
+  // Work in stabilised image coordinates. At launch the strong perspective
+  // compression makes a parabola in raw screen coordinates a poor test.
+  // Compare consecutive velocities in perspective time, allowing smooth
+  // acceleration and a few pixels of measurement noise. A bad observation
+  // ends the track permanently, even if a later point looks plausible.
+  function validPrefix(points,k,aspect=1){
+    const start=points[0],sx=Math.min(aspect,1),sy=Math.min(1/aspect,1);
+    let top=start.y,descending=false,low=start.y;
+    let extreme=start.x,direction=0,turns=0;
+    for(let i=1;i<points.length;i++){
+      const p=points[i],b=points[i-1],dt=p.t-b.t;
+      if(!(dt>0&&Number.isFinite(p.t+p.x+p.y)))return i;
+      top=Math.min(top,p.y);
+      if((p.y-top)*sy>.009)descending=true;
+      if(descending){
+        if((low-p.y)*sy>.007)return i;
+        low=Math.max(low,p.y);
+      }else low=p.y;
+      // Allow a draw or fade. Two substantial changes of horizontal
+      // direction, even spread over several seconds, indicate drift.
+      if(direction*(p.x-extreme)>0)extreme=p.x;
+      else if(Math.abs(p.x-extreme)*sx>.014){
+        if(direction&&++turns>1)return i;
+        direction=Math.sign(p.x-extreme);extreme=p.x;
+      }
+      if(i===1)continue;
+      // A projected arc is above the chord between any two observations.
+      // Check progressively longer spans to catch a slow false dip.
+      for(let span=1;2*span<=i;span*=2){
+        const left=points[i-2*span],mid=points[i-span];
+        const chord=left.y+(p.y-left.y)*(mid.t-left.t)/(p.t-left.t);
+        if((mid.y-chord)*sy>.012)return i;
+      }
+      const a=points[i-2],span=b.t-a.t;
+      const f=dt/span*(k?(a.t-start.t+k)/(p.t-start.t+k):1);
+      const dx=(p.x-b.x)*sx,dy=(p.y-b.y)*sy;
+      const ex=dx-f*(b.x-a.x)*sx,ey=dy-f*(b.y-a.y)*sy;
+      const step=Math.hypot(dx,dy);
+      // For a quadratic the difference of these displacements is
+      // proportional to dt*(dt+span). Large lateral jumps are less likely.
+      const noise=.0035*(1+Math.min(f,2))+.28*dt*(dt+span);
+      if(Math.abs(ex)>noise+.06*step||Math.abs(ey)>noise+.20*step)return i;
+      // Repeated smaller left-right reversals can evade a single-step test.
+      let travel=0,min=p.x,max=p.x;
+      for(let j=i-1;j>=0&&j>=i-6&&p.t-points[j].t<.45;j--){
+        const x=points[j].x;
+        travel+=Math.abs(x-points[j+1].x);
+        min=Math.min(min,x);max=Math.max(max,x);
+      }
+      if((travel-(max-min))*sx>.011)return i;
+    }
+    return points.length;
+  }
+
+  // Check the proposed continuation as well as the observations. Sample
+  // it at regular intervals so a sharp bend cannot hide in a long gap.
+  function plausibleTail(model,aspect){
+    const {points,measured,k}=model;
+    const last=points[measured],end=points.at(-1);
+    if(!last||last===end||end.t-last.t<.35||end.y>points[0].y+.04)return false;
+    const path=points.slice(0,measured+1);
+    const steps=Math.ceil((end.t-last.t)/.08);
+    for(let i=1;i<=steps;i++){
+      const p=position(model,last.t+(end.t-last.t)*i/steps);
+      const prev=path.at(-1);
+      if(p.y-prev.y>.05||Math.abs(p.x-prev.x)>.04)return false;
+      path.push(p);
+    }
+    return validPrefix(path,k,aspect)===path.length;
+  }
+
+  function checked(start,duration,observed,landed,flight,aspect=1,truncated=false){
+    const path=[start,...observed],count=validPrefix(path,flight?.k,aspect);
+    const points=path.slice(0,count);
+    let peak=0;
+    for(let i=1;i<points.length;i++)if(points[i].y<points[peak].y)peak=i;
+    if(count<5||start.y-points[peak].y<.045||points[3].y>start.y-.012)return null;
+    if(!truncated&&count===path.length){
+      const model=create(start,duration,observed,landed,flight);
+      if(model.landed||plausibleTail(model,aspect))return model;
+    }
+    // Keep an editable interior handle even when the ball disappeared
+    // before its apex. Do not invent a descent or move the last timestamp.
+    const rising=peak===count-1;
+    return {...defaults,points,peak:rising?Math.floor(count/2):peak,rising,
+      measured:count-1,landed:false,truncated:true,k:flight?.k,manual:false};
+  }
+
   // The first manual edit discards every intermediate detection. Keeping
   // the raw trajectory here used to preserve false loops after a correction.
   function adjust(model, handle, changes) {
@@ -129,7 +217,7 @@ const Trace = (() => {
     const p=model.points;
     if(t<=p[0].t) return p[0];
     if(t>=p.at(-1).t) return p.at(-1);
-    if(p.length===3)return arc(model,t);
+    if(p.length===3&&!model.rising)return arc(model,t);
     let lo=0,hi=p.length-1;
     while(hi-lo>1){ const k=(lo+hi)>>1; if(p[k].t<t) lo=k; else hi=k; }
     if(t===p[hi].t)return p[hi];
@@ -244,6 +332,6 @@ const Trace = (() => {
     for(const pt of edges[1].reverse())ctx.lineTo(...pt);
     ctx.closePath();ctx.fill();ctx.restore();
   }
-  return {create,anchors,adjust,position,opacity,centreline,draw,clamp,defaults};
+  return {create,checked,validPrefix,anchors,adjust,position,opacity,centreline,draw,clamp,defaults};
 })();
 if(typeof module!=='undefined') module.exports=Trace;
